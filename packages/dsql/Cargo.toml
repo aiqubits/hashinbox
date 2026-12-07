@@ -32,8 +32,8 @@ tokio = { version = "=1.49.0", default-features = false, features = ["rt"] }
 dsql = { path = ".", default-features = false, features = ["decimal"] }
 decimal = { path = "../decimal" }
 tokio = { version = "=1.49.0", features = ["macros", "rt-multi-thread", "sync", "time"] }
-tempfile = "3"
-futures-util = { version = "0.3", default-features = false, features = ["std"] }
+tempfile.workspace = true
+futures-util = { workspace = true, features = ["std"] }
 libsqlite3-sys.workspace = true
 
 [lints]
