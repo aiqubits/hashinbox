@@ -7,9 +7,9 @@ description = "One place that names the SQL backend: pool, transactions, portabl
 
 [features]
 default = ["sqlite"]
-# SQLite through diesel-async's blocking wrapper: the one backend that runs today.
+# SQLite through diesel-async's blocking wrapper.
 sqlite = ["diesel/sqlite", "diesel-async/sqlite", "decimal?/sqlite"]
-# Postgres: compiles, so the generic code stays generic; not run yet.
+# PostgreSQL through diesel-async's native async connection.
 pg = ["diesel/postgres_backend", "diesel-async/postgres", "decimal?/pg"]
 # Exact amounts: `decimal::Decimal` as TEXT on SQLite, NUMERIC on Postgres.
 decimal = ["dep:decimal", "decimal/diesel"]
@@ -31,7 +31,9 @@ tokio = { version = "=1.49.0", default-features = false, features = ["rt"] }
 # default features, so a `--features pg` build stays one backend.
 dsql = { path = ".", default-features = false, features = ["decimal"] }
 decimal = { path = "../decimal" }
-tokio = { version = "=1.49.0", features = ["macros", "rt-multi-thread"] }
+tokio = { version = "=1.49.0", features = ["macros", "rt-multi-thread", "sync", "time"] }
+tempfile = "3"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 libsqlite3-sys.workspace = true
 
 [lints]

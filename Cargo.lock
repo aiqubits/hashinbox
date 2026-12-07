@@ -1784,9 +1784,11 @@ dependencies = [
  "diesel-async",
  "dsql",
  "error",
+ "futures-util",
  "libsqlite3-sys",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
 ]
 

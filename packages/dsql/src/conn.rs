@@ -33,8 +33,10 @@ pub type Raw = diesel::SqliteConnection;
 pub type OnConnect = Arc<dyn Fn(&mut Raw) -> diesel::QueryResult<()> + Send + Sync>;
 
 /// A lent connection; `&mut pooled` is a `&mut Conn`. Dropped, it goes back
-/// to the pool, unless a transaction was left open in it: then it is closed,
-/// and the backend rolls that transaction back.
+/// to the pool. Recycling discards connections with an open Diesel-managed
+/// transaction instead of lending them again; closing rolls that transaction
+/// back. Raw SQL transaction commands bypass that tracking: use [`crate::begin`]
+/// and [`crate::read`].
 pub type Pooled = deadpool::Object<Conn>;
 
 /// How [`Pool::open`] opens the database.

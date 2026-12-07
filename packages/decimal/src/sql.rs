@@ -70,7 +70,7 @@ mod pg {
     impl FromSql<Amount, Pg> for crate::Decimal {
         fn from_sql(value: PgValue<'_>) -> deserialize::Result<Self> {
             let numeric = <bigdecimal::BigDecimal as FromSql<Numeric, Pg>>::from_sql(value)?;
-            Ok(numeric.to_string().parse()?)
+            Ok(numeric.to_plain_string().parse()?)
         }
     }
 }
