@@ -10,25 +10,30 @@ use crate::Conn;
 type Manager = <Conn as AsyncConnection>::TransactionManager;
 
 /// How a write starts: SQLite takes the write lock at once, so a write
-/// never fails to upgrade a read lock midway.
+/// never fails to upgrade a read lock midway; Postgres uses read committed.
 #[cfg(feature = "sqlite")]
 const WRITE: &str = "BEGIN IMMEDIATE";
 #[cfg(feature = "pg")]
-const WRITE: &str = "BEGIN";
+const WRITE: &str = "BEGIN ISOLATION LEVEL READ COMMITTED";
 
 /// How a read starts: one snapshot. Postgres refuses a write in it.
 #[cfg(feature = "sqlite")]
 const READ: &str = "BEGIN";
 #[cfg(feature = "pg")]
-const READ: &str = "BEGIN READ ONLY";
+const READ: &str = "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY";
 
 /// Runs `work` in one write transaction on `conn`: `Ok` commits, `Err`
 /// rolls back. When `conn` is already in a transaction, `work` runs in it:
 /// no savepoint, the outer one commits or rolls back all of it.
 ///
-/// A dropped run (a panic, a cancel) leaves the transaction open: the pool
-/// then closes that connection ([`crate::Pooled`]), and the backend rolls
-/// it back.
+/// `work` must propagate database errors. On Postgres a statement error aborts
+/// the transaction: swallowing it can make `COMMIT` roll back without reporting
+/// another error.
+///
+/// Dropping `work` before commit can leave the transaction open. Return the
+/// connection to its pool ([`crate::Pooled`]); recycling discards it rather than
+/// lending the open transaction to another caller. Once commit has started,
+/// cancellation has an unknown outcome: it does not prove the write rolled back.
 ///
 /// # Errors
 ///
@@ -43,8 +48,9 @@ where
     run(conn, WRITE, work).await
 }
 
-/// Runs `work` in one read transaction (one snapshot) on `conn`, or in the
-/// one it is already in, as [`begin`]. A [`begin`] inside it passes through:
+/// Runs `work` in one read transaction (one snapshot) on `conn`, or reuses the
+/// existing transaction without changing its isolation, as [`begin`].
+/// A [`begin`] inside it passes through:
 /// on SQLite the write then takes the lock midway and may fail busy; start
 /// with [`begin`] when the work writes.
 ///
