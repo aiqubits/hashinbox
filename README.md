@@ -86,7 +86,8 @@ Open <http://localhost:5173/>.
 
 ## Roadmap
 
-- [ ] Website and docs & improve UX
+- [x] Website 
+- [ ] Builder proper documentation
 - [ ] Decouple API from workers and allow multiple workers
 - [ ] Introduce hashpay and payment forms 
 - [ ] Build frameworks specific extensions (Shopify, WooCommernce, Next.js)
