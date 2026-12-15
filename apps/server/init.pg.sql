@@ -498,13 +498,12 @@ FROM wallet_index wi
 JOIN wallet w ON w.id = wi.wallet_id
 LEFT JOIN network_index i ON i.chain = w.chain
     AND i.network = w.network
--- `seq` NULLS LAST: SQLite's order. `position` is never NULL in either read.
 LEFT JOIN leg c ON c.id = (
     SELECT l.id
     FROM leg l
     WHERE l.wallet_index_id = wi.id
       AND l.position <= i.confirmed
-    ORDER BY l.position DESC, l.seq DESC NULLS LAST
+    ORDER BY l.position DESC, l.seq DESC
     LIMIT 1
 )
 LEFT JOIN leg n ON n.id = (
@@ -512,7 +511,7 @@ LEFT JOIN leg n ON n.id = (
     FROM leg l
     WHERE l.wallet_index_id = wi.id
       AND l.position IS NOT NULL
-    ORDER BY l.position DESC, l.seq DESC NULLS LAST
+    ORDER BY l.position DESC, l.seq DESC
     LIMIT 1
 );
 

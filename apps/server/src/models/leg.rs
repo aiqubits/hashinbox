@@ -625,7 +625,7 @@ pub(crate) mod db {
                 FROM leg l
                 WHERE l.wallet_index_id = i.value
                   AND l.position <= $2
-                ORDER BY l.position DESC, l.seq DESC NULLS LAST
+                ORDER BY l.position DESC, l.seq DESC
                 LIMIT 1
             )",
         ))
