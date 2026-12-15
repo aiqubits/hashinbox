@@ -49,12 +49,19 @@ jobs:
       # dsql's other backend: code written once keeps compiling for both.
       - name: Clippy (dsql on Postgres)
         run: cargo clippy --locked -p dsql --all-targets --no-default-features --features pg -- -D warnings
+      # The server's other build: the same code and tests on Postgres.
+      - name: Clippy (server on Postgres)
+        run: cargo clippy --locked -p hashinbox --all-targets --no-default-features --features pg -- -D warnings
       - name: Test
         run: cargo test --locked --workspace --no-fail-fast
       - name: Test (dsql on Postgres)
         env:
           DSQL_TEST_DATABASE_URL: postgres://dsql:dsql@localhost:5432/dsql_test
         run: cargo test --locked -p dsql --no-default-features --features pg,decimal
+      - name: Test (server on Postgres)
+        env:
+          HASHINBOX_TEST_DATABASE_URL: postgres://dsql:dsql@localhost:5432/dsql_test
+        run: cargo test --locked -p hashinbox --no-default-features --features pg --no-fail-fast
       - uses: actions/setup-node@v4
         with:
           node-version: 22

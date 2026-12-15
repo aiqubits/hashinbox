@@ -885,7 +885,7 @@ pub(crate) mod db {
         };
         // The view's row: its balances at the confirmed position, what a
         // round decides on.
-        let text = format!(
+        let mut query = dsql::sql_query(format!(
             "
             SELECT
                 wi.id,
@@ -913,10 +913,6 @@ pub(crate) mod db {
               AND ({indexed})
               AND ({picked})
             ORDER BY wi.wallet_id, wi.asset"
-        );
-        let mut query = diesel::sql_query(dsql::choose!(
-            [sqlite] => text,
-            [pg] => numbered(&text),
         ))
         .into_boxed()
         .bind::<Text, _>(network.chain.as_str().to_owned())
@@ -980,21 +976,6 @@ pub(crate) mod db {
             Selector::All(all) => group(all, binds, " AND ", "TRUE"),
             Selector::Any(any) => group(any, binds, " OR ", "FALSE"),
             Selector::Not(inner) => format!("NOT ({})", picked(inner, binds)),
-        }
-    }
-
-    dsql::pg! {
-        /// `sql` with each `?` as Postgres takes a placeholder: `$1`, `$2`, in
-        /// their order. The text holds no other `?`.
-        fn numbered(sql: &str) -> String {
-            use std::fmt::Write as _;
-
-            let mut parts = sql.split('?');
-            let mut numbered = parts.next().unwrap_or_default().to_owned();
-            for (at, part) in parts.enumerate() {
-                let _ = write!(numbered, "${}{part}", at + 1);
-            }
-            numbered
         }
     }
 }

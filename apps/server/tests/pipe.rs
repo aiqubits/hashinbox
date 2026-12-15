@@ -108,14 +108,15 @@ impl Store {
 
     /// Runs `sql` (statements) on the pooled connection.
     fn sql(&mut self, sql: &str) -> diesel::QueryResult<()> {
-        self.run(async |conn| conn.batch_execute(sql).await)
+        let sql = super::support::db::blobs(sql);
+        self.run(async |conn| conn.batch_execute(&sql).await)
     }
 }
 
 /// A migrated, seeded temp file and its [`Store`].
 fn seeded() -> (tempfile::TempDir, Store) {
     let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_time()
+        .enable_all()
         .build()
         .unwrap();
     let (_, db, directory) = runtime.block_on(super::support::db::seeded());
@@ -580,7 +581,7 @@ fn triggers_and_their_runs_are_stored() {
         async |conn: &mut dsql::Conn| trigger::db::update_last_round(conn, "sweep", &last).await;
     assert_eq!(store.run(keep).unwrap(), 1);
     store
-        .sql(r#"UPDATE "trigger" SET enabled = 0 WHERE id = 'sweep'"#)
+        .sql(r#"UPDATE "trigger" SET enabled = FALSE WHERE id = 'sweep'"#)
         .unwrap();
     assert_eq!(store.run(keep).unwrap(), 0);
     assert_eq!(store.run(count).unwrap(), (1, 0), "kept, paused");

@@ -836,7 +836,10 @@ async fn a_failing_index_step_leaves_its_reason_on_the_job_and_health_not_ready(
     db.conn()
         .await
         .unwrap()
-        .batch_execute("DROP TABLE block")
+        .batch_execute(dsql::choose!(
+            [sqlite] => "DROP TABLE block",
+            [pg] => "DROP TABLE block CASCADE",
+        ))
         .await
         .expect("dropped");
     let now = tasks::now();
@@ -846,7 +849,11 @@ async fn a_failing_index_step_leaves_its_reason_on_the_job_and_health_not_ready(
     task.update().await.expect("settled");
     let job = queue.get(id).await.expect("a read").expect("the job");
     let reason = job.reason.clone().unwrap_or_default();
-    assert!(reason.contains("no such table: block"), "{job:?}");
+    let missing = dsql::choose!(
+        [sqlite] => "no such table: block",
+        [pg] => "relation \"block\" does not exist",
+    );
+    assert!(reason.contains(missing), "{job:?}");
     assert_eq!(job.status, tasks::Status::Pending);
     // Retried by the queue, which backs off: the failure counts as an
     // attempt, and the next one waits for it (1 s per failure in a row).
@@ -896,7 +903,7 @@ async fn a_trigger_run_shows_its_jobs_and_how_they_ended() {
              INSERT INTO "trigger" (id, chain, network, group_id, selector, "check", action,
                enabled, created_at, updated_at) VALUES
              ('t','bitcoin','regtest','g','{"asset":"native"}','{"all":[]}',
-              '{"name":"send","input":{}}',1,0,0);
+              '{"name":"send","input":{}}',TRUE,0,0);
              INSERT INTO trigger_run (id, "trigger", started_at, jobs, stats)
                VALUES ('t.5','t',5,'["7","8"]',
                 '{"selected":3,"kept":2,"checked":true,"jobs":2}');"#,
@@ -1009,15 +1016,18 @@ async fn a_count_compares_with_a_whole_number_and_a_put_keeps_enabled() {
     let (status, _) = call(&router, Method::PUT, "/v1/triggers/fine", Some(on)).await;
     assert_eq!(status, StatusCode::OK);
     let mut conn = other.conn().await.unwrap();
-    conn.batch_execute("BEGIN IMMEDIATE").await.unwrap();
-    let put = tokio::spawn({
-        let router = router.clone();
-        async move { call(&router, Method::PUT, "/v1/triggers/fine", Some(definition)).await }
-    });
-    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-    conn.batch_execute(r#"UPDATE "trigger" SET enabled = 0 WHERE id = 'fine'; COMMIT"#)
-        .await
-        .unwrap();
+    let put = dsql::begin(&mut conn, async |tx| {
+        let put = tokio::spawn({
+            let router = router.clone();
+            async move { call(&router, Method::PUT, "/v1/triggers/fine", Some(definition)).await }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        tx.batch_execute(r#"UPDATE "trigger" SET enabled = FALSE WHERE id = 'fine'"#)
+            .await?;
+        Ok::<_, diesel::result::Error>(put)
+    })
+    .await
+    .unwrap();
     let (status, body) = put.await.unwrap();
     assert_eq!((status, &body["enabled"]), (StatusCode::OK, &json!(false)));
     let (_, body) = call(&router, Method::GET, "/v1/triggers/fine", None).await;
@@ -1960,29 +1970,30 @@ async fn the_prune_caps_each_job_and_each_network_outside_a_job() {
     let (_, db, _directory) = seeded().await;
     let container = container(&db, Arc::new(Script::default()));
     let queue = crate::usecase::tasks::queue(db.clone());
+    let now = tasks::now();
     db.conn()
-    .await
-    .unwrap()
-    .batch_execute(
+        .await
+        .unwrap()
+        .batch_execute(&format!(
             "INSERT INTO q (id, topic, kind, status, run_at, attempts, reason, input,
                created_at, updated_at) VALUES
-             (901,'n.a','broadcast',0,0,0,NULL,'{}',0,0),
-             (902,'n.b','broadcast',0,0,0,NULL,'{}',0,0);
+             (901,'n.a','broadcast',0,0,0,NULL,'{{}}',0,0),
+             (902,'n.b','broadcast',0,0,0,NULL,'{{}}',0,0);
              WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 10005)
              INSERT INTO log (at, level, target, message, fields, chain, network, job_id)
-             SELECT strftime('%s', 'now') * 1000, 'info', 'big', i, '{}', 'bitcoin', 'regtest', 901
+             SELECT {now}, 'info', 'big', CAST(i AS TEXT), '{{}}', 'bitcoin', 'regtest', 901
                FROM n
-             UNION ALL SELECT strftime('%s', 'now') * 1000, 'info', 'small', i, '{}', NULL, NULL, 902
+             UNION ALL SELECT {now}, 'info', 'small', CAST(i AS TEXT), '{{}}', NULL, NULL, 902
                FROM n WHERE i <= 3
-             UNION ALL SELECT strftime('%s', 'now') * 1000, 'info', 'regtest', i, '{}', 'bitcoin',
+             UNION ALL SELECT {now}, 'info', 'regtest', CAST(i AS TEXT), '{{}}', 'bitcoin',
                'regtest', NULL FROM n WHERE i <= 10003
-             UNION ALL SELECT strftime('%s', 'now') * 1000, 'info', 'none', i, '{}', NULL, NULL, NULL
+             UNION ALL SELECT {now}, 'info', 'none', CAST(i AS TEXT), '{{}}', NULL, NULL, NULL
                FROM n WHERE i <= 10002;
              INSERT INTO log (at, level, target, message, fields, job_id)
-               VALUES (0, 'info', 'small', 'ancient', '{}', 902);",
-        )
-    .await
-    .expect("seeded");
+               VALUES (0, 'info', 'small', 'ancient', '{{}}', 902);"
+        ))
+        .await
+        .expect("seeded");
     let job = run_once(&queue, Prune::new(db.clone(), container.clone()), &()).await;
     assert_eq!(job.reason, None, "{job:?}");
     let kept: Vec<(String, Option<String>)> = log::table
@@ -2028,7 +2039,7 @@ async fn a_trigger_round_logs_each_trigger_and_its_counts() {
     db.conn()
         .await
         .unwrap()
-        .batch_execute(
+        .batch_execute(&super::support::db::blobs(
             "INSERT INTO wallet (id, chain, network, address, curve, secret) VALUES
               ('bitcoin.regtest.payer','bitcoin','regtest','payer','secp256k1',x'01'),
               ('bitcoin.regtest.payee','bitcoin','regtest','payee',NULL,NULL);
@@ -2039,7 +2050,7 @@ async fn a_trigger_round_logs_each_trigger_and_its_counts() {
              INSERT INTO network_index (chain, network, tip, confirmed)
                VALUES ('bitcoin','regtest',0,0)
                ON CONFLICT (chain, network) DO UPDATE SET tip = 0, confirmed = 0;",
-        )
+        ))
         .await
         .expect("seeded");
     // Pays while the payer is one index or more; waits for five.

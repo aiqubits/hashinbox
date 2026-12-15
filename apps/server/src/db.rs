@@ -209,3 +209,72 @@ impl Db {
             .context("the database could not lend a connection")
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use diesel::{
+        dsl::sql,
+        sql_types::{BigInt, Bool, Integer, Text},
+    };
+    use dsql::prelude::RunQueryDsl as _;
+
+    /// `CONFLICTS` and `BLOCKS`, SQLite's Rust functions or the Postgres
+    /// schema's, answer as the `tasks` rules they stand for.
+    #[tokio::test]
+    async fn the_queue_rules_in_sql_are_the_tasks_rules() {
+        let (db, _directory) = crate::tests::support::db::fresh().await;
+        let mut conn = db.conn().await.unwrap();
+        let topics = [
+            "a", "a.b", "a.b.c", "a.bc", "ab", "b", "", ".", "a.", ".a", "a..b",
+        ];
+        for (a, b) in topics
+            .iter()
+            .flat_map(|a| topics.iter().map(move |b| (a, b)))
+        {
+            let asked = sql::<Bool>("CONFLICTS(")
+                .bind::<Text, _>(a)
+                .sql(", ")
+                .bind::<Text, _>(b)
+                .sql(")");
+            let answer: bool = diesel::select(asked).get_result(&mut conn).await.unwrap();
+            let rule = tasks::Topic::parse(a)
+                .zip(tasks::Topic::parse(b))
+                .is_some_and(|(a, b)| a.conflicts(&b));
+            assert_eq!(answer, rule, "{a:?} and {b:?}");
+        }
+        let now = 5;
+        for (id, status, run_at, attempts, job) in (1..=3_i64).flat_map(|id| {
+            (0..=5).flat_map(move |status| {
+                [0, now, 9].into_iter().flat_map(move |run_at| {
+                    (0..=1).flat_map(move |attempts| {
+                        (1..=3_i64).map(move |job| (id, status, run_at, attempts, job))
+                    })
+                })
+            })
+        }) {
+            let asked = sql::<Bool>("BLOCKS(")
+                .bind::<BigInt, _>(id)
+                .sql(", ")
+                .bind::<Integer, _>(status)
+                .sql(", ")
+                .bind::<BigInt, _>(run_at)
+                .sql(", ")
+                .bind::<Integer, _>(attempts)
+                .sql(", ")
+                .bind::<BigInt, _>(job)
+                .sql(", ")
+                .bind::<BigInt, _>(now)
+                .sql(")");
+            let answer: bool = diesel::select(asked).get_result(&mut conn).await.unwrap();
+            let rule = tasks::blocks(
+                tasks::Id(id.unsigned_abs()),
+                crate::models::task::status_of(status),
+                run_at.unsigned_abs(),
+                attempts.unsigned_abs(),
+                tasks::Id(job.unsigned_abs()),
+                now.unsigned_abs(),
+            );
+            assert_eq!(answer, rule, "{id} {status} {run_at} {attempts} {job}");
+        }
+    }
+}

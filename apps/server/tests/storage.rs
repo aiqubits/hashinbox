@@ -102,7 +102,7 @@ async fn history(directory: &tempfile::TempDir, address: &Address) -> Vec<String
         #[diesel(sql_type = Text)]
         txid: String,
     }
-    diesel::sql_query(
+    dsql::sql_query(
         r#"SELECT t.txid FROM "transaction" t LEFT JOIN block b ON b.id = t.block
         WHERE EXISTS (SELECT 1 FROM leg l WHERE l."transaction" = t.id AND l.address = ?)
         ORDER BY t.block IS NULL, b.position, t."order", t.id"#,
@@ -581,7 +581,7 @@ async fn network_state_of_a_network_with_no_index_and_no_node() {
     let (_, db, directory) = seeded().await;
     diesel::sql_query(
         "INSERT INTO network (chain, network, testnet, enabled, block_time_ms, confirmations)
-         VALUES ('bare', 'net', 1, 1, 1000, 1)",
+         VALUES ('bare', 'net', TRUE, TRUE, 1000, 1)",
     )
     .execute(&mut conn(&directory).await)
     .await
@@ -606,13 +606,13 @@ pub(super) async fn rows(
     use diesel::sql_types::Text;
     use dsql::prelude::RunQueryDsl as _;
     let mut connection = conn(directory).await;
-    let blocks = diesel::sql_query(r#"SELECT block FROM "transaction" WHERE txid = ?"#)
+    let blocks = dsql::sql_query(r#"SELECT block FROM "transaction" WHERE txid = ?"#)
         .bind::<Text, _>(txid)
         .load::<Row>(&mut connection)
         .await
         .unwrap();
     let legs =
-        diesel::sql_query(r#"SELECT block FROM leg WHERE "transaction" = ? ORDER BY leg_index"#)
+        dsql::sql_query(r#"SELECT block FROM leg WHERE "transaction" = ? ORDER BY leg_index"#)
             .bind::<Text, _>(format!("bitcoin.regtest.{txid}"))
             .load::<Row>(&mut connection)
             .await
@@ -988,10 +988,9 @@ async fn balance_reads_live_blocks_only() {
     );
 }
 
-/// A connection to the test file, set up as the server's.
+/// A connection to the test database, set up as the server's.
 pub(super) async fn conn(directory: &tempfile::TempDir) -> dsql::Pooled {
-    let path = directory.path().join(super::support::db::FILE);
-    let db = Db::open(path.to_str().unwrap()).await.unwrap();
+    let db = Db::open(&super::support::db::url(directory)).await.unwrap();
     db.conn().await.unwrap()
 }
 
@@ -1007,13 +1006,19 @@ async fn the_database_refuses_a_parent_that_is_not_stored() {
     let orphan = "INSERT INTO block (id, chain, network, position, height, hash, parent, \
                   parent_position, parent_hash) VALUES ('bitcoin.regtest.0109', 'bitcoin', \
                   'regtest', 1, 1, x'0109', 'bitcoin.regtest.0009', 0, x'0009');";
-    let error = connection.batch_execute(orphan).await.unwrap_err();
-    assert!(error.to_string().contains("FOREIGN KEY"), "{error}");
+    let orphan = super::support::db::blobs(orphan);
+    let error = connection.batch_execute(&orphan).await.unwrap_err();
+    let refused = diesel::result::DatabaseErrorKind::ForeignKeyViolation;
+    assert!(
+        matches!(&error, diesel::result::Error::DatabaseError(kind, _) if *kind == refused),
+        "{error}"
+    );
     // The same block naming its stored parent is kept.
     let linked = "INSERT INTO block (id, chain, network, position, height, hash, parent, \
                   parent_position, parent_hash) VALUES ('bitcoin.regtest.0109', 'bitcoin', \
                   'regtest', 1, 1, x'0109', 'bitcoin.regtest.0000', 0, x'0000');";
-    connection.batch_execute(linked).await.unwrap();
+    let linked = super::support::db::blobs(linked);
+    connection.batch_execute(&linked).await.unwrap();
 }
 
 #[tokio::test]
@@ -1161,8 +1166,10 @@ async fn totals_hold(db: &Db, directory: &tempfile::TempDir, names: &[&str], tip
         total_sent: String,
     }
     let rows: Vec<Mined> = diesel::sql_query(
-        r#"SELECT l.address, l.wallet_index_id, l.position, l.kind, l.amount, l.total,
-        l.total_received, l.total_sent FROM leg l
+        r#"SELECT l.address, l.wallet_index_id, l.position, l.kind,
+        CAST(l.amount AS TEXT) AS amount, CAST(l.total AS TEXT) AS total,
+        CAST(l.total_received AS TEXT) AS total_received,
+        CAST(l.total_sent AS TEXT) AS total_sent FROM leg l
         JOIN block b ON b.id = l.block LEFT JOIN "transaction" t ON t.id = l."transaction"
         WHERE l.asset = 'native'
         ORDER BY l.wallet_index_id, b.position, l."transaction" IS NULL, t."order", l.leg_index"#,
@@ -1217,7 +1224,8 @@ async fn totals_hold(db: &Db, directory: &tempfile::TempDir, names: &[&str], tip
     let at = |name: &str, through: i64| totals(name, through)[0].clone();
     // What each address's pending outgoing legs take.
     let pending: Vec<Mined> = diesel::sql_query(
-        "SELECT l.address, l.wallet_index_id, 0 AS position, l.kind, l.amount, '0' AS total,
+        "SELECT l.address, l.wallet_index_id, CAST(0 AS BIGINT) AS position, l.kind,
+        CAST(l.amount AS TEXT) AS amount, '0' AS total,
         '0' AS total_received, '0' AS total_sent FROM leg l
         WHERE l.position IS NULL AND l.asset = 'native'",
     )
@@ -1268,7 +1276,7 @@ async fn totals_hold(db: &Db, directory: &tempfile::TempDir, names: &[&str], tip
             let network = super::support::scripted::network();
             // Set as read at `through`, not stepped: a step never moves
             // the confirmed position back.
-            let set = diesel::sql_query(
+            let set = dsql::sql_query(
                 "INSERT INTO network_index (chain, network, tip, confirmed) VALUES (?, ?, ?, ?) \
                  ON CONFLICT (chain, network) DO UPDATE \
                  SET tip = excluded.tip, confirmed = excluded.confirmed",
@@ -1527,9 +1535,10 @@ async fn running_totals_match_the_amounts_through_reorgs_and_sends() {
         SELECT 'bitcoin.regtest.dup.0', block, "transaction", 9, kind, address, asset, amount,
           wallet_index_id, position, seq, total, total_received, total_sent
         FROM leg WHERE wallet_index_id = 'bitcoin.regtest.alice.native' LIMIT 1"#;
-    let taken =
-        dsql::prelude::RunQueryDsl::execute(diesel::sql_query(taken), &mut conn(&directory).await);
+    let mut writer = conn(&directory).await;
+    let taken = dsql::prelude::RunQueryDsl::execute(diesel::sql_query(taken), &mut writer);
     assert!(taken.await.is_err());
+    drop(writer);
     assert_eq!(
         balance(&db, &address(&network, "alice"), &native(&network))
             .await

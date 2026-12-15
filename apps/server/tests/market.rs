@@ -47,13 +47,18 @@ struct Usd {
 /// Every leg's USD value and totals, by id.
 async fn usd(directory: &tempfile::TempDir) -> Vec<[Option<String>; 3]> {
     use dsql::prelude::RunQueryDsl as _;
-    diesel::sql_query("SELECT amount_usd, total_received_usd, total_sent_usd FROM leg ORDER BY id")
-        .load::<Usd>(&mut conn(directory).await)
-        .await
-        .unwrap()
-        .into_iter()
-        .map(|row| [row.amount_usd, row.total_received_usd, row.total_sent_usd])
-        .collect()
+    diesel::sql_query(
+        "SELECT CAST(amount_usd AS TEXT) AS amount_usd,
+            CAST(total_received_usd AS TEXT) AS total_received_usd,
+            CAST(total_sent_usd AS TEXT) AS total_sent_usd
+        FROM leg ORDER BY id",
+    )
+    .load::<Usd>(&mut conn(directory).await)
+    .await
+    .unwrap()
+    .into_iter()
+    .map(|row| [row.amount_usd, row.total_received_usd, row.total_sent_usd])
+    .collect()
 }
 
 /// `text` as kept.
