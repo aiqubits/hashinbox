@@ -231,6 +231,17 @@ async fn a_database_is_empty_until_it_holds_a_table() {
         conn.batch_execute("DROP TABLE entries; DROP TABLE amounts")
             .await?;
         assert!(dsql::empty(&mut conn).await?);
+        // An extension's views are not the application's. Rolled back: the
+        // extension is the whole database's.
+        dsql::pg! {
+            let added = dsql::begin(&mut conn, async |tx| {
+                tx.batch_execute("CREATE EXTENSION pg_stat_statements").await?;
+                assert!(dsql::empty(tx).await?);
+                Err::<(), _>(Error::RollbackTransaction)
+            })
+            .await;
+            assert!(matches!(added, Err(Error::RollbackTransaction)));
+        }
         Ok(())
     })
     .await;

@@ -66,8 +66,8 @@ pub async fn batch(conn: &mut Conn, sql: &str) -> diesel::QueryResult<()> {
     conn.batch_execute(sql).await
 }
 
-/// Whether the database holds no table, view or index yet (Postgres: its
-/// current schema): what a schema is installed into.
+/// Whether the database holds no table or view yet (Postgres: its current
+/// schema, an extension's own aside): what a schema is installed into.
 ///
 /// # Errors
 ///
@@ -81,6 +81,13 @@ pub async fn empty(conn: &mut Conn) -> diesel::QueryResult<bool> {
             SELECT 1 FROM pg_class
             JOIN pg_namespace ON pg_namespace.oid = pg_class.relnamespace
             WHERE pg_namespace.nspname = current_schema()
+              AND pg_class.relkind IN ('r', 'p', 'v', 'm')
+              AND NOT EXISTS (
+                  SELECT 1 FROM pg_depend
+                  WHERE pg_depend.classid = 'pg_class'::regclass
+                    AND pg_depend.objid = pg_class.oid
+                    AND pg_depend.deptype = 'e'
+              )
         )",
     );
     diesel::select(diesel::dsl::sql::<diesel::sql_types::Bool>(none))
