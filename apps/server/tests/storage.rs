@@ -4103,3 +4103,143 @@ async fn a_kept_leg_and_each_settle_are_logged_at_their_levels() {
     let gap = of("index.settle.adjusted").next_back().unwrap();
     assert_eq!(gap.wallet_id.as_deref(), Some("bitcoin.regtest.alice"));
 }
+
+/// How the database runs each read `read` makes: its plan, a line per step.
+async fn plans(db: &Db, read: impl AsyncFnOnce(&mut dsql::Conn)) -> Vec<String> {
+    use diesel::connection::InstrumentationEvent;
+    use dsql::prelude::AsyncConnection as _;
+
+    let mut conn = db.conn().await.unwrap();
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let record = {
+        let seen = seen.clone();
+        move |event: InstrumentationEvent<'_>| {
+            if let InstrumentationEvent::StartQuery { query, .. } = event {
+                seen.lock().unwrap().push(query.to_string());
+            }
+        }
+    };
+    conn.set_instrumentation(record);
+    read(&mut conn).await;
+    let statements = std::mem::take(&mut *seen.lock().unwrap());
+    let mut steps = Vec::new();
+    for statement in statements {
+        let sql = statement.split(" -- binds:").next().unwrap_or_default();
+        steps.extend(explain(&mut conn, sql).await);
+    }
+    steps
+}
+
+dsql::sqlite! {
+    /// SQLite's plan of `sql`.
+    async fn explain(conn: &mut dsql::Conn, sql: &str) -> Vec<String> {
+        use dsql::prelude::RunQueryDsl as _;
+        #[derive(diesel::QueryableByName)]
+        struct Step {
+            #[diesel(sql_type = diesel::sql_types::Text)]
+            detail: String,
+        }
+        let steps: Vec<Step> = diesel::sql_query(format!("EXPLAIN QUERY PLAN {sql}"))
+            .load(conn)
+            .await
+            .unwrap();
+        steps.into_iter().map(|step| step.detail).collect()
+    }
+}
+
+dsql::pg! {
+    /// Postgres' plan of `sql` for any parameters; a scan of a whole table
+    /// or a sort is in it only when no index serves.
+    async fn explain(conn: &mut dsql::Conn, sql: &str) -> Vec<String> {
+        use dsql::prelude::{RunQueryDsl as _, SimpleAsyncConnection as _};
+        #[derive(diesel::QueryableByName)]
+        struct Step {
+            #[diesel(sql_type = diesel::sql_types::Text, column_name = "QUERY PLAN")]
+            line: String,
+        }
+        let parameters = (1..).take_while(|n| sql.contains(&format!("${n}"))).count();
+        let nulls = match parameters {
+            0 => String::new(),
+            parameters => format!("({})", vec!["NULL"; parameters].join(", ")),
+        };
+        let prepare = format!(
+            "SET enable_seqscan = off; SET enable_sort = off; \
+             SET plan_cache_mode = force_generic_plan; PREPARE listed AS {sql}"
+        );
+        conn.batch_execute(&prepare).await.unwrap();
+        let steps: Vec<Step> = diesel::sql_query(format!("EXPLAIN (COSTS OFF) EXECUTE listed{nulls}"))
+            .load(conn)
+            .await
+            .unwrap();
+        conn.batch_execute("DEALLOCATE listed").await.unwrap();
+        steps.into_iter().map(|step| step.line).collect()
+    }
+}
+
+/// Paged lists an index serves, on every backend: for a page of blocks, of
+/// an index's legs, of a job's or a network's log, of a node's failures, of
+/// triggers or of users, the database neither scans a whole table nor
+/// sorts. Not here: the lists that sort on SQLite as well (transactions,
+/// jobs, a trigger's runs, a user's keys, the tags in use), and two an index
+/// does serve whose SQLite plan still says SCAN (wallets, the whole log).
+#[tokio::test]
+async fn paged_lists_are_served_by_an_index() {
+    use crate::models::{block, endpoint_failure, leg, log, trigger, user};
+    fn after<K>(key: K) -> Page<K> {
+        Page {
+            after: Some(key),
+            limit: 10,
+        }
+    }
+    let (_storage, db, _directory) = seeded().await;
+    let network = network();
+    let unserved = dsql::choose!(
+        [sqlite] => ["SCAN ", "TEMP B-TREE"],
+        [pg] => ["Seq Scan", "Sort"],
+    );
+    macro_rules! served {
+        ($list:literal, $read:expr) => {
+            let steps = plans(&db, $read).await;
+            let unserved = |step: &String| unserved.iter().any(|mark| step.contains(mark));
+            assert!(
+                !steps.is_empty() && !steps.iter().any(unserved),
+                "{}: {steps:#?}",
+                $list
+            );
+        };
+    }
+    served!("blocks", async |c| {
+        block::db::find_page(c, &network, after(5)).await.unwrap();
+    });
+    served!("an index's legs", async |c| {
+        let index = "bitcoin.regtest.alice.native";
+        leg::db::find_page(c, index, after((5, 2))).await.unwrap();
+    });
+    served!("a job's log", async |c| {
+        let filter = log::LogFilter {
+            job_id: Some(1),
+            ..Default::default()
+        };
+        log::db::find_page(c, &filter, after(9)).await.unwrap();
+    });
+    served!("a network's log", async |c| {
+        let filter = log::LogFilter {
+            network: Some(network.clone()),
+            ..Default::default()
+        };
+        log::db::find_page(c, &filter, after(9)).await.unwrap();
+    });
+    served!("a node's failures", async |c| {
+        endpoint_failure::db::find_page(c, 1, after(9))
+            .await
+            .unwrap();
+    });
+    served!("triggers", async |c| {
+        trigger::db::find_page(c, after("a".to_owned()))
+            .await
+            .unwrap();
+    });
+    served!("users", async |c| {
+        user::db::find_page(c, after("a".to_owned())).await.unwrap();
+    });
+}
