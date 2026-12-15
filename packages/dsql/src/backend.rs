@@ -24,6 +24,39 @@ macro_rules! choose {
     }};
 }
 
+crate::sqlite! {
+    /// A raw query written once for every backend: its placeholders are `?`
+    /// (bound in their order) or `?1`, `?2` (by number), as SQLite takes
+    /// them; Postgres gets `$1`, `$2`. The text holds no other `?`.
+    pub fn sql_query(sql: impl Into<String>) -> diesel::query_builder::SqlQuery {
+        diesel::sql_query(sql)
+    }
+}
+
+crate::pg! {
+    /// A raw query written once for every backend: its placeholders are `?`
+    /// (bound in their order) or `?1`, `?2` (by number), as SQLite takes
+    /// them; Postgres gets `$1`, `$2`. The text holds no other `?`.
+    pub fn sql_query(sql: impl Into<String>) -> diesel::query_builder::SqlQuery {
+        let sql = sql.into();
+        let mut numbered = String::with_capacity(sql.len() + 8);
+        let mut bare = 0;
+        let mut rest = sql.chars().peekable();
+        while let Some(symbol) = rest.next() {
+            if symbol != '?' {
+                numbered.push(symbol);
+                continue;
+            }
+            numbered.push('$');
+            if !rest.peek().is_some_and(char::is_ascii_digit) {
+                bare += 1;
+                numbered.push_str(&bare.to_string());
+            }
+        }
+        diesel::sql_query(numbered)
+    }
+}
+
 /// Runs `sql`, statements separated by `;`, with no result: a schema.
 ///
 /// # Errors

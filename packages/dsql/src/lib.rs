@@ -16,7 +16,8 @@
 //! - [`Page`], [`Cursor`], [`Keyed`], [`Paged`], [`after`] and [`before`]:
 //!   keyset paging, a key out as a cursor and back;
 //! - [`choose!`], [`sqlite!`] and [`pg!`]: what differs per backend, picked
-//!   when building.
+//!   when building;
+//! - [`sql_query`]: a raw query whose placeholders are written once;
 //! - [`batch`] and [`empty`]: a schema run on a database that holds none.
 //!
 //! One backend per build: feature `sqlite` (the default) or `pg`. Queries
@@ -37,7 +38,7 @@ mod page;
 mod tx;
 mod types;
 
-pub use backend::{batch, empty};
+pub use backend::{batch, empty, sql_query};
 pub use conn::{Backend, Config, Conn, Pool, Pooled, with_conn};
 #[cfg(feature = "sqlite")]
 pub use conn::{OnConnect, Raw};

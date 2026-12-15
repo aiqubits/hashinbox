@@ -197,6 +197,33 @@ async fn set_number(conn: &mut Conn, value: i64) -> QueryResult<()> {
 }
 
 #[tokio::test]
+async fn a_raw_query_binds_placeholders_in_order_or_by_number() {
+    #[derive(diesel::QueryableByName)]
+    struct Pair {
+        #[diesel(sql_type = diesel::sql_types::BigInt)]
+        first: i64,
+        #[diesel(sql_type = diesel::sql_types::BigInt)]
+        second: i64,
+    }
+    database(1, async |db| {
+        let mut conn = db.conn().await;
+        for (sql, pair) in [
+            ("SELECT ? AS first, ? AS second", (7, 9)),
+            ("SELECT ?2 AS first, ?1 + ?1 AS second", (9, 14)),
+        ] {
+            let row: Pair = dsql::sql_query(sql)
+                .bind::<diesel::sql_types::BigInt, _>(7)
+                .bind::<diesel::sql_types::BigInt, _>(9)
+                .get_result(&mut conn)
+                .await?;
+            assert_eq!((row.first, row.second), pair);
+        }
+        Ok(())
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn a_database_is_empty_until_it_holds_a_table() {
     database(1, async |db| {
         let mut conn = db.conn().await;
