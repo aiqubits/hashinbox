@@ -1,25 +1,21 @@
-//! The one SQLite file as one bounded pool ([`Db`], over `dsql`): the
-//! pragmas and SQL functions every connection has, and executing schemas.
-//! It knows no model, no schema and no queue; anything may use it.
+//! The build's database as one bounded pool ([`Db`], over `dsql`): the one
+//! SQLite file or a Postgres database, opened by its URL; SQLite's pragmas
+//! and SQL functions on every connection (Postgres has the functions in its
+//! schema); and executing the schema. It knows no model, no schema and no
+//! queue; anything may use it.
 //!
 //! Code takes a connection ([`Db::conn`]) and runs `dsql`'s transactions on
-//! it. There are no migrations: a new file gets the schema once
-//! ([`Db::open_or_create`]).
+//! it. There are no migrations: an empty database gets the schema once
+//! ([`Db::open`]).
 
-use std::{path::Path, sync::Arc, time::Duration};
+use diesel::prelude::*;
+use error::Context as _;
 
-use diesel::{connection::SimpleConnection as _, prelude::*};
-use error::{Context as _, Kind, Wrap as _};
-
-/// How long a statement waits for another connection's lock.
-const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
-
-/// The server's own setup of every connection, after `dsql`'s
-/// (`busy_timeout`, WAL, foreign keys): its pragmas and SQL functions.
-fn on_connect(connection: &mut SqliteConnection) -> QueryResult<()> {
-    connection.batch_execute("PRAGMA synchronous = FULL; PRAGMA temp_store = MEMORY;")?;
-    register(connection)
-}
+/// The build's schema and its starting rows.
+const SCHEMA: &str = dsql::choose!(
+    [sqlite] => include_str!("../init.lite.sql"),
+    [pg] => include_str!("../init.pg.sql"),
+);
 
 diesel::define_sql_function! {
     /// `COALESCE(a, b)`: `a`, or `b` when `a` is NULL. Built in on every
@@ -28,56 +24,73 @@ diesel::define_sql_function! {
     fn coalesce<T: diesel::sql_types::SingleValue>(a: diesel::sql_types::Nullable<T>, b: T) -> T;
 }
 
-diesel::define_sql_function! {
-    /// Whether two job topics may not run at once ([`tasks::Topic::conflicts`]);
-    /// false when either is not a topic.
-    #[sql_name = "CONFLICTS"]
-    fn conflicts(a: diesel::sql_types::Text, b: diesel::sql_types::Text) -> diesel::sql_types::Bool;
+dsql::sqlite! {
+    use std::{sync::Arc, time::Duration};
+
+    use diesel::connection::SimpleConnection as _;
+    use error::{Kind, Wrap as _};
+
+    /// How long a statement waits for another connection's lock.
+    const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+
+    /// The server's own setup of every connection, after `dsql`'s
+    /// (`busy_timeout`, WAL, foreign keys): its pragmas and SQL functions.
+    fn on_connect(connection: &mut dsql::Raw) -> QueryResult<()> {
+        connection.batch_execute("PRAGMA synchronous = FULL; PRAGMA temp_store = MEMORY;")?;
+        register(connection)
+    }
+
+    diesel::define_sql_function! {
+        /// Whether two job topics may not run at once ([`tasks::Topic::conflicts`]);
+        /// false when either is not a topic.
+        #[sql_name = "CONFLICTS"]
+        fn conflicts(a: diesel::sql_types::Text, b: diesel::sql_types::Text) -> diesel::sql_types::Bool;
+    }
+
+    diesel::define_sql_function! {
+        /// Whether job `id` (`status`, `run_at`, `attempts`) blocks job `job` at
+        /// `now`, their topics conflicting ([`tasks::blocks`]).
+        #[sql_name = "BLOCKS"]
+        fn blocks(
+            id: diesel::sql_types::BigInt,
+            status: diesel::sql_types::Integer,
+            run_at: diesel::sql_types::BigInt,
+            attempts: diesel::sql_types::Integer,
+            job: diesel::sql_types::BigInt,
+            now: diesel::sql_types::BigInt
+        ) -> diesel::sql_types::Bool;
+    }
+
+    /// Registers the SQL functions every connection has (`CONFLICTS`,
+    /// `BLOCKS`; `SUM_DECIMAL` is `dsql`'s).
+    ///
+    /// # Errors
+    ///
+    /// When SQLite refuses one.
+    pub(crate) fn register(connection: &mut dsql::Raw) -> QueryResult<()> {
+        conflicts_utils::register_impl(connection, |a: String, b: String| {
+            tasks::Topic::parse(&a)
+                .zip(tasks::Topic::parse(&b))
+                .is_some_and(|(a, b)| a.conflicts(&b))
+        })?;
+        blocks_utils::register_impl(
+            connection,
+            |id: i64, status: i32, run_at: i64, attempts: i32, job: i64, now: i64| {
+                let unsigned = |value: i64| u64::try_from(value).unwrap_or(0);
+                tasks::blocks(
+                    tasks::Id(unsigned(id)),
+                    crate::models::task::status_of(status),
+                    unsigned(run_at),
+                    u32::try_from(attempts).unwrap_or(0),
+                    tasks::Id(unsigned(job)),
+                    unsigned(now),
+                )
+            },
+        )
+    }
 }
 
-diesel::define_sql_function! {
-    /// Whether job `id` (`status`, `run_at`, `attempts`) blocks job `job` at
-    /// `now`, their topics conflicting ([`tasks::blocks`]).
-    #[sql_name = "BLOCKS"]
-    fn blocks(
-        id: diesel::sql_types::BigInt,
-        status: diesel::sql_types::Integer,
-        run_at: diesel::sql_types::BigInt,
-        attempts: diesel::sql_types::Integer,
-        job: diesel::sql_types::BigInt,
-        now: diesel::sql_types::BigInt
-    ) -> diesel::sql_types::Bool;
-}
-
-/// Registers the SQL functions every connection has (`CONFLICTS`,
-/// `BLOCKS`; `SUM_DECIMAL` is `dsql`'s).
-///
-/// # Errors
-///
-/// When SQLite refuses one.
-pub(crate) fn register(connection: &mut SqliteConnection) -> QueryResult<()> {
-    conflicts_utils::register_impl(connection, |a: String, b: String| {
-        tasks::Topic::parse(&a)
-            .zip(tasks::Topic::parse(&b))
-            .is_some_and(|(a, b)| a.conflicts(&b))
-    })?;
-    blocks_utils::register_impl(
-        connection,
-        |id: i64, status: i32, run_at: i64, attempts: i32, job: i64, now: i64| {
-            let unsigned = |value: i64| u64::try_from(value).unwrap_or(0);
-            tasks::blocks(
-                tasks::Id(unsigned(id)),
-                crate::models::task::status_of(status),
-                unsigned(run_at),
-                u32::try_from(attempts).unwrap_or(0),
-                tasks::Id(unsigned(job)),
-                unsigned(now),
-            )
-        },
-    )
-}
-
-/// The one SQLite file's bounded pool. Clones share the pool.
+/// The database's bounded pool. Clones share the pool.
 #[derive(Clone)]
 pub(crate) struct Db {
     pool: dsql::Pool,
@@ -91,73 +104,98 @@ impl AsRef<dsql::Pool> for Db {
 }
 
 impl Db {
-    /// Opens the SQLite file at `path` (absolute). A new file (absent or
-    /// empty) is created first: its folder, then the schema and its starting
-    /// rows ([`Db::migrate`]), logged `app.db.created`. An existing file is
-    /// opened as it is.
-    ///
-    /// # Errors
-    ///
-    /// When the path is relative, the file is not readable, its folder is
-    /// not created, the pool does not open or the schema does not apply.
-    pub(crate) async fn open_or_create(path: &Path) -> error::Result<Self> {
-        error::ensure!(
-            path.is_absolute(),
-            InvalidArgument,
-            "sqlite path must be absolute"
-        );
-        let new = match std::fs::metadata(path) {
-            Ok(file) => file.len() == 0,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
-            Err(error) => error::bail!(
-                error::Error::wrap(Kind::Unavailable, error).context("sqlite file is not readable")
-            ),
-        };
-        if !new {
-            return Self::open(path);
+    dsql::sqlite! {
+        /// Opens the SQLite file `url`: a path (a relative one resolves
+        /// against the working directory; its folder is created), or a
+        /// `file:` URL, which SQLite reads itself, options included. An empty
+        /// database first gets the schema and its starting rows
+        /// ([`Db::migrate`]), logged `app.db.created`.
+        ///
+        /// # Errors
+        ///
+        /// When the path is empty or does not resolve, its folder is not
+        /// created, the pool does not open or the schema does not apply.
+        pub(crate) async fn open(url: &str) -> error::Result<Self> {
+            error::ensure!(
+                !url.is_empty(),
+                InvalidArgument,
+                "storage path must not be empty"
+            );
+            let file = if url.starts_with("file:") {
+                url.to_owned()
+            } else {
+                let path = std::path::absolute(url)
+                    .wrap(Kind::InvalidArgument)
+                    .context("storage path is not resolvable against the working directory")?;
+                if let Some(folder) = path.parent() {
+                    std::fs::create_dir_all(folder)
+                        .wrap(Kind::Unavailable)
+                        .context("sqlite folder was not created")?;
+                }
+                path.to_str().context("sqlite path is not UTF-8")?.to_owned()
+            };
+            let mut config = dsql::Config::new(&file);
+            config.max_size =
+                std::thread::available_parallelism().map_or(4, |n| n.get().clamp(2, 16));
+            config.busy_timeout = BUSY_TIMEOUT;
+            config.on_connect = Some(Arc::new(on_connect));
+            let pool = dsql::Pool::open(config).context("sqlite pool did not open")?;
+            let db = Self { pool };
+            if db.migrate().await? {
+                tracing::info!(target: crate::events::APP_DB_CREATED, path = %file);
+            }
+            Ok(db)
         }
-        if let Some(folder) = path.parent() {
-            std::fs::create_dir_all(folder)
-                .wrap(Kind::Unavailable)
-                .context("sqlite folder was not created")?;
-        }
-        let db = Self::open(path)?;
-        db.migrate().await?;
-        tracing::info!(target: crate::events::APP_DB_CREATED, path = %path.display());
-        Ok(db)
     }
 
-    /// Opens or creates the SQLite file at `path`; applies no schema.
-    ///
-    /// # Errors
-    ///
-    /// When the pool does not open.
-    fn open(path: &Path) -> error::Result<Self> {
-        let url = path.to_str().context("sqlite path is not UTF-8")?;
-        let size = std::thread::available_parallelism().map_or(4, |n| n.get().clamp(2, 16));
-        let mut config = dsql::Config::new(url);
-        config.max_size = size;
-        config.busy_timeout = BUSY_TIMEOUT;
-        config.on_connect = Some(Arc::new(on_connect));
-        let pool = dsql::Pool::open(config).context("sqlite pool did not open")?;
-        Ok(Self { pool })
+    dsql::pg! {
+        /// Opens the Postgres database `url`
+        /// (`postgres://user:password@host/database`). An empty one (no table
+        /// in its schema) first gets the schema and its starting rows
+        /// ([`Db::migrate`]), logged `app.db.created`.
+        ///
+        /// # Errors
+        ///
+        /// When `url` is not a Postgres URL, the pool does not open or the
+        /// schema does not apply.
+        pub(crate) async fn open(url: &str) -> error::Result<Self> {
+            error::ensure!(
+                url.starts_with("postgres://") || url.starts_with("postgresql://"),
+                InvalidArgument,
+                "the database must be a postgres:// URL"
+            );
+            let mut config = dsql::Config::new(url);
+            config.max_size =
+                std::thread::available_parallelism().map_or(4, |n| n.get().clamp(2, 16));
+            let pool = dsql::Pool::open(config).context("postgres pool did not open")?;
+            let db = Self { pool };
+            if db.migrate().await? {
+                // Logged without its user, password and options.
+                let place = url.rsplit_once('@').map_or(url, |(_, place)| place);
+                let place = place.split_once('?').map_or(place, |(place, _)| place);
+                tracing::info!(target: crate::events::APP_DB_CREATED, path = place);
+            }
+            Ok(db)
+        }
     }
 
-    /// Creates the schema (`apps/server/init.sql`) and its starting rows
-    /// (`apps/server/seed.sql`) in one write on this (new) file.
+    /// Creates the schema and its starting rows (`apps/server/init.lite.sql`
+    /// or `apps/server/init.pg.sql`) when the database is empty, checked and
+    /// done in one write; whether it did.
     ///
     /// # Errors
     ///
     /// When the schema or the rows do not apply.
-    async fn migrate(&self) -> error::Result<()> {
-        use dsql::prelude::SimpleAsyncConnection as _;
+    async fn migrate(&self) -> error::Result<bool> {
         let mut conn = self.conn().await?;
         dsql::begin(&mut conn, async |tx| {
-            tx.batch_execute(include_str!("../init.sql")).await?;
-            tx.batch_execute(include_str!("../seed.sql")).await
+            if !dsql::empty(tx).await? {
+                return Ok(false);
+            }
+            dsql::batch(tx, SCHEMA).await?;
+            Ok(true)
         })
-        .await?;
-        Ok(())
+        .await
     }
 
     /// A pooled connection: `dsql::begin` / `dsql::read` on it.
@@ -169,6 +207,6 @@ impl Db {
         self.pool
             .conn()
             .await
-            .context("sqlite could not lend a connection")
+            .context("the database could not lend a connection")
     }
 }

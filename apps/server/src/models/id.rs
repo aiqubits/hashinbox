@@ -1,4 +1,4 @@
-//! [`Id`]: a row id, its parts joined with dots (see `init.sql`). Each model
+//! [`Id`]: a row id, its parts joined with dots (see `init.*.sql`). Each model
 //! whose id has parts builds it from its own typed id (`WalletId`, …), which
 //! checks the parts once and keeps the text; the model's `db` functions take
 //! any `AsRef<str>`, so a typed id, an `Id` or stored text all fit.

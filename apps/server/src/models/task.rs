@@ -1,4 +1,4 @@
-//! `q`: one row per queued job for its whole life (`init.sql`). The
+//! `q`: one row per queued job for its whole life (`init.*.sql`). The
 //! statements behind `tasks::Store` (`crate::usecase::tasks`), the queue's
 //! rules among them: line order, conflicts, skips, expiry and leases.
 

@@ -1,5 +1,5 @@
 //! Every RPC node's counts, one `network_endpoint_stats` row each, made with
-//! its node (`init.sql`), added to as each request finishes
+//! its node (`init.*.sql`), added to as each request finishes
 //! (`usecase::decorators::Counter`).
 
 use serde::Serialize;

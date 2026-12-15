@@ -1,13 +1,8 @@
 //! The command line: what the server needs before it can open the database
-//! (its file and its binding), each flag with
+//! (its URL and its binding), each flag with
 //! an environment fallback. Everything else is in the database.
 
-use std::{
-    env,
-    error::Error,
-    net::SocketAddr,
-    path::{self, PathBuf},
-};
+use std::{env, error::Error, net::SocketAddr};
 
 use error::{Context as _, Kind, Wrap as _, bail, ensure};
 
@@ -47,17 +42,28 @@ pub(crate) struct Cli {
 
 #[derive(clap::Subcommand)]
 pub(crate) enum Command {
-    /// Run the server; a new database file is created first.
+    /// Run the server; an empty database gets its schema first.
     Serve(Serve),
+    /// Create the schema in an empty database and exit.
+    Migration(Storage),
 }
 
-/// The database file.
+/// The database.
 #[derive(clap::Args)]
 pub(crate) struct Storage {
-    /// The SQLite file; a relative path resolves against the working
-    /// directory.
-    #[arg(long, env = "HASHINBOX_DB", default_value = ".data/hashinbox.db")]
-    db: PathBuf,
+    /// The database of this build: a SQLite file (a path, a relative one
+    /// against the working directory, or a `file:` URL), or a Postgres URL
+    /// (`postgres://user:password@host/database`).
+    #[arg(
+        long,
+        env = "HASHINBOX_DB",
+        hide_env_values = true,
+        default_value = dsql::choose!(
+            [sqlite] => ".data/hashinbox.db",
+            [pg] => "postgres://localhost/hashinbox",
+        )
+    )]
+    pub(crate) db: String,
 }
 
 /// `serve`'s flags.
@@ -114,24 +120,6 @@ fn filter<S: Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>>(
     }
     let env = EnvFilter::builder().parse(directives)?;
     Ok(env.or(filter_fn(|metadata: &Metadata<'_>| metadata.is_span())))
-}
-
-impl Storage {
-    /// The file's absolute path: `--db` against the working directory.
-    ///
-    /// # Errors
-    ///
-    /// When the path is empty or does not resolve.
-    pub(crate) fn path(&self) -> error::Result<PathBuf> {
-        error::ensure!(
-            !self.db.as_os_str().is_empty(),
-            InvalidArgument,
-            "storage path must not be empty"
-        );
-        path::absolute(&self.db)
-            .wrap(error::Kind::InvalidArgument)
-            .context("storage path is not resolvable against the working directory")
-    }
 }
 
 impl Serve {
