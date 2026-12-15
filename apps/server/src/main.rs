@@ -45,7 +45,9 @@ async fn main() -> Result<(), AnyError> {
         None => error::bail!("usage: hashinbox serve | migration | --openapi (see --help)"),
 
         Some(Command::Migration(storage)) => {
-            db::Db::open(&storage.db).await?;
+            db::Db::open(&storage.db)
+                .with_subscriber(config::stdout())
+                .await?;
             return Ok(());
         }
         Some(Command::Serve(serve)) => serve,

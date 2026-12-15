@@ -189,6 +189,10 @@ impl Db {
         let mut conn = self.conn().await?;
         dsql::begin(&mut conn, async |tx| {
             if !dsql::empty(tx).await? {
+                // Another application's tables: said here, not by the first query.
+                crate::models::user::db::any(tx)
+                    .await
+                    .context("the database holds tables, none of them hashinbox's")?;
                 return Ok(false);
             }
             dsql::batch(tx, SCHEMA).await?;
@@ -217,6 +221,18 @@ mod tests {
         sql_types::{BigInt, Bool, Integer, Text},
     };
     use dsql::prelude::RunQueryDsl as _;
+
+    #[tokio::test]
+    async fn a_database_of_other_tables_is_refused() {
+        let (db, directory) = crate::tests::support::db::fresh().await;
+        let mut conn = db.conn().await.unwrap();
+        dsql::batch(&mut conn, "ALTER TABLE \"user\" RENAME TO other")
+            .await
+            .unwrap();
+        let opened = super::Db::open(&crate::tests::support::db::url(&directory)).await;
+        let refused = opened.err().expect("no table of hashinbox's").message;
+        assert!(refused.contains("none of them hashinbox's"), "{refused}");
+    }
 
     /// `CONFLICTS` and `BLOCKS`, SQLite's Rust functions or the Postgres
     /// schema's, answer as the `tasks` rules they stand for.

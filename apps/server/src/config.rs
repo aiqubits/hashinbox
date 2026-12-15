@@ -122,6 +122,12 @@ fn filter<S: Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>>(
     Ok(env.or(filter_fn(|metadata: &Metadata<'_>| metadata.is_span())))
 }
 
+/// What `migration` logs, as `serve` does by default: lines on stdout.
+pub(crate) fn stdout() -> impl Subscriber {
+    let lines = tracing_subscriber::fmt::layer().event_format(Line);
+    tracing_subscriber::registry().with(lines.with_filter(LevelFilter::INFO))
+}
+
 impl Serve {
     /// Where the browser page sends its API calls, from `HASHINBOX_UI_API_BASE`.
     /// Unset or empty means the page's own origin, which is right whenever
