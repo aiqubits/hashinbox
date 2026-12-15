@@ -41,7 +41,8 @@ pub type Pooled = deadpool::Object<Conn>;
 
 /// How [`Pool::open`] opens the database.
 pub struct Config {
-    /// The database: a SQLite file path, or a Postgres URL.
+    /// The database: a SQLite file path, or a Postgres URL; its `sslmode`
+    /// (`disable`, `prefer`, `require`) decides TLS.
     pub url: String,
     /// Connections open at most.
     pub max_size: usize,
@@ -85,11 +86,13 @@ impl Pool {
     /// The pool of `config`; opens no connection yet. Each SQLite connection
     /// runs `busy_timeout`, `journal_mode = WAL` and `foreign_keys = ON`,
     /// has `SUM_DECIMAL` (feature `decimal`), then runs
-    /// [`Config::on_connect`].
+    /// [`Config::on_connect`]. Each Postgres connection uses TLS when the
+    /// URL's `sslmode` and the server say so, the server's certificate
+    /// checked against the system's roots.
     ///
     /// # Errors
     ///
-    /// Internal when the pool cannot be built.
+    /// Internal when the pool, or Postgres' TLS, cannot be built.
     pub fn open(config: Config) -> error::Result<Self> {
         let mut manager = ManagerConfig::<Conn>::default();
         // A lent connection is not pinged first: a broken one fails its query.
@@ -99,6 +102,12 @@ impl Pool {
             let (busy, hook) = (config.busy_timeout, config.on_connect.clone());
             manager.custom_setup =
                 Box::new(move |url| Box::pin(sqlite::connect(url.to_owned(), busy, hook.clone())));
+        }
+        #[cfg(feature = "pg")]
+        {
+            let tls = pg::tls().wrap(error::Kind::Internal)?;
+            manager.custom_setup =
+                Box::new(move |url| Box::pin(pg::connect(url.to_owned(), tls.clone())));
         }
         let manager = AsyncDieselConnectionManager::new_with_config(config.url, manager);
         let pool = deadpool::Pool::builder(manager)
@@ -188,5 +197,41 @@ mod sqlite {
         opened
             .await
             .map_err(|error| ConnectionError::BadConnection(error.to_string()))?
+    }
+}
+
+#[cfg(feature = "pg")]
+mod pg {
+    use diesel::{ConnectionError, ConnectionResult};
+    use rustls_platform_verifier::BuilderVerifierExt as _;
+    use tokio_postgres_rustls::MakeRustlsConnect;
+
+    use super::Conn;
+
+    /// TLS for every connection of a pool: rustls, trusting the system's
+    /// roots.
+    pub(super) fn tls() -> Result<MakeRustlsConnect, rustls::Error> {
+        let provider = rustls::crypto::ring::default_provider();
+        let config = rustls::ClientConfig::builder_with_provider(provider.into())
+            .with_safe_default_protocol_versions()?
+            .with_platform_verifier()
+            .with_no_client_auth();
+        Ok(MakeRustlsConnect::new(config))
+    }
+
+    /// A Postgres connection to `url`, over `tls` as the URL's `sslmode`
+    /// asks: `disable` never, `prefer` (the default) when the server offers
+    /// it, `require` always. A certificate that does not verify fails the
+    /// connection; it is never retried without TLS.
+    pub(super) async fn connect(url: String, tls: MakeRustlsConnect) -> ConnectionResult<Conn> {
+        let refused = |error: tokio_postgres::Error| {
+            // The cause says which: the certificate, the password, the host.
+            let cause = std::error::Error::source(&error);
+            let cause = cause.map(|cause| format!(": {cause}")).unwrap_or_default();
+            ConnectionError::BadConnection(format!("{error}{cause}"))
+        };
+        let config: tokio_postgres::Config = url.parse().map_err(refused)?;
+        let (client, connection) = config.connect(tls).await.map_err(refused)?;
+        Conn::try_from_client_and_connection(client, connection).await
     }
 }
