@@ -62,21 +62,22 @@ where
         return work(conn).await;
     }
     run(conn, WRITE, async |conn: &mut Conn| {
-        alone(conn).await?;
+        lock(conn).await?;
         work(conn).await
     })
     .await
 }
 
-/// Makes the write just started the only one: `BEGIN IMMEDIATE` did.
+/// Takes the write lock: `BEGIN IMMEDIATE` did.
 #[cfg(feature = "sqlite")]
-async fn alone(_conn: &mut Conn) -> QueryResult<()> {
+async fn lock(_conn: &mut Conn) -> QueryResult<()> {
     Ok(())
 }
 
-/// Makes the write just started the only one: it takes [`WRITER`].
+/// Takes the write lock ([`WRITER`]), once `BEGIN` is done: when it fails,
+/// the transaction is rolled back.
 #[cfg(feature = "pg")]
-async fn alone(conn: &mut Conn) -> QueryResult<()> {
+async fn lock(conn: &mut Conn) -> QueryResult<()> {
     diesel_async::SimpleAsyncConnection::batch_execute(conn, WRITER).await
 }
 
