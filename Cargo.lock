@@ -1567,6 +1567,7 @@ dependencies = [
  "diesel",
  "error",
  "num-bigint",
+ "serde",
 ]
 
 [[package]]

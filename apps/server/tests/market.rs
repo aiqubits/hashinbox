@@ -131,9 +131,11 @@ async fn kept(db: &Db) -> Vec<MarketCandle1h> {
 }
 
 /// `candles`' market, open, high, low and close.
-fn ohlc(candles: &[MarketCandle1h]) -> Vec<[&str; 5]> {
-    fn row(c: &MarketCandle1h) -> [&str; 5] {
-        [&c.market, &c.open, &c.high, &c.low, &c.close]
+fn ohlc(candles: &[MarketCandle1h]) -> Vec<[String; 5]> {
+    fn row(c: &MarketCandle1h) -> [String; 5] {
+        let [open, high, low, close] =
+            [&c.open, &c.high, &c.low, &c.close].map(ToString::to_string);
+        [c.market.clone(), open, high, low, close]
     }
     candles.iter().map(row).collect()
 }
@@ -249,7 +251,11 @@ async fn candles_are_loaded_after_a_restart() {
         [["binance", "100", "120", "100", "120"]],
         "its open kept"
     );
-    assert_eq!(btc(&latest)[0].open, "100", "loaded into memory");
+    assert_eq!(
+        btc(&latest)[0].open.to_string(),
+        "100",
+        "loaded into memory"
+    );
 }
 
 #[tokio::test]

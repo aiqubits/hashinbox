@@ -42,8 +42,8 @@ async fn balance(db: &Db, address: &Address, asset: &Asset) -> error::Result<Dec
         crate::models::leg::db::find_page(c, &id, page).await
     })
     .await?;
-    match last.first().and_then(|row| row.leg.total.as_deref()) {
-        Some(total) => Ok(total.parse()?),
+    match last.first().and_then(|row| row.leg.total.clone()) {
+        Some(total) => Ok(total),
         None => Ok(Decimal::zero()),
     }
 }
@@ -1332,7 +1332,7 @@ async fn totals_hold(db: &Db, directory: &tempfile::TempDir, names: &[&str], tip
             let shown: Vec<Decimal> = legs
                 .iter()
                 .rev()
-                .filter_map(|row| row.leg.total.as_deref().map(parse))
+                .filter_map(|row| row.leg.total.clone())
                 .collect();
             let recomputed: Vec<Decimal> = steps
                 .iter()
@@ -1547,8 +1547,8 @@ async fn running_totals_match_the_amounts_through_reorgs_and_sends() {
         .unwrap();
     let leg = &last[0].leg;
     // In: 10 + 3 + 2 + 1; out: sends 4 + 2, fees 1 + 2.
-    let totals = (leg.total_received.as_deref(), leg.total_sent.as_deref());
-    assert_eq!(totals, (Some("16"), Some("9")));
+    let totals = (leg.total_received.clone(), leg.total_sent.clone());
+    assert_eq!(totals, (Some(Decimal::from(16)), Some(Decimal::from(9))));
 }
 
 /// A pending send of `amount` from alice to bob paying `fee`.
@@ -1695,8 +1695,8 @@ fn a_block_converts_with_its_transactions_legs_and_rewards() {
     );
     let reward = &model.rewards[0];
     assert_eq!(
-        (reward.id.as_str(), reward.kind, reward.amount.as_str()),
-        ("bitcoin.regtest.0200.reward.0", 5, "50")
+        (reward.id.as_str(), reward.kind, &reward.amount),
+        ("bitcoin.regtest.0200.reward.0", 5, &Decimal::from(50))
     );
     let every = b.legs.iter().chain(&model.rewards);
     for leg in every {
@@ -1704,7 +1704,7 @@ fn a_block_converts_with_its_transactions_legs_and_rewards() {
             (leg.block.as_ref(), leg.position),
             (Some(&model.id), Some(2))
         );
-        assert_eq!((leg.seq, leg.total.as_deref()), (None, None));
+        assert_eq!((leg.seq, leg.total.as_ref()), (None, None));
     }
 }
 
@@ -1842,8 +1842,8 @@ async fn blocks_and_transactions_read_with_their_children() {
     let kinds: Vec<_> = mined[1].legs.iter().map(|leg| leg.kind).collect();
     assert_eq!(kinds, [1, 4]);
     assert_eq!(
-        (legs[0].leg.kind, legs[0].leg.total.as_deref()),
-        (5, Some("53"))
+        (legs[0].leg.kind, legs[0].leg.total.clone()),
+        (5, Some(Decimal::from(53)))
     );
     let pending: Vec<_> = mempool.iter().map(|t| t.txid.as_str()).collect();
     assert_eq!(pending, ["p"]);

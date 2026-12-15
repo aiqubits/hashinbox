@@ -44,7 +44,7 @@ serde_path_to_error = "=0.1.20"
 diesel.workspace = true
 # The pool and its transactions, over diesel-async; code not yet async runs
 # through `dsql::blocking`.
-dsql = { path = "../../packages/dsql" }
+dsql = { path = "../../packages/dsql", features = ["decimal"] }
 libsqlite3-sys.workspace = true
 # The job queue contract and runner; its SQLite store is `src/usecase/tasks.rs`.
 tasks = { path = "../../packages/tasks", features = ["runner"] }

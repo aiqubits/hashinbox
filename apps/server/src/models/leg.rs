@@ -90,7 +90,8 @@ pub(crate) struct Leg {
     pub(crate) address: String,
     pub(crate) asset: String,
     /// Exact atomic decimal text; signed for a reward or an adjustment.
-    pub(crate) amount: String,
+    #[schema(value_type = String)]
+    pub(crate) amount: Decimal,
     pub(crate) coin_txid: Option<String>,
     pub(crate) coin_index: Option<i64>,
     /// The wallet index it is kept for: its address's index in its asset.
@@ -102,14 +103,17 @@ pub(crate) struct Leg {
     /// unique per index; `None` while pending.
     pub(crate) seq: Option<i64>,
     /// Its index's balance right after it; `None` while pending.
-    pub(crate) total: Option<String>,
+    #[schema(value_type = Option<String>)]
+    pub(crate) total: Option<Decimal>,
     /// What its index has received (received, minted, reward) through it;
     /// `None` while pending. No adjustment counts.
-    pub(crate) total_received: Option<String>,
+    #[schema(value_type = Option<String>)]
+    pub(crate) total_received: Option<Decimal>,
     /// What its index has sent (spent, burned, fee) through it; `None` while
     /// pending. `total` is `total_received - total_sent` plus its index's
     /// adjustments so far.
-    pub(crate) total_sent: Option<String>,
+    #[schema(value_type = Option<String>)]
+    pub(crate) total_sent: Option<Decimal>,
     /// A received coin a jump wrote off: that jump's position; never
     /// spendable again. Null otherwise.
     pub(crate) archived_at: Option<i64>,
@@ -119,16 +123,16 @@ pub(crate) struct Leg {
     /// time, else when its transaction was recorded) when it was mined;
     /// null when there was none, while pending, and for an adjustment.
     /// Never filled later.
-    #[schema(required)]
-    pub(crate) amount_usd: Option<String>,
+    #[schema(value_type = Option<String>, required)]
+    pub(crate) amount_usd: Option<Decimal>,
     /// `total_received` in USD: each received leg's `amount_usd` (null: 0)
     /// added; `None` while pending.
-    #[schema(required)]
-    pub(crate) total_received_usd: Option<String>,
+    #[schema(value_type = Option<String>, required)]
+    pub(crate) total_received_usd: Option<Decimal>,
     /// `total_sent` in USD: each sent leg's `amount_usd` (null: 0) added;
     /// `None` while pending.
-    #[schema(required)]
-    pub(crate) total_sent_usd: Option<String>,
+    #[schema(value_type = Option<String>, required)]
+    pub(crate) total_sent_usd: Option<Decimal>,
 }
 
 /// Legs parsed from a JSON column (an array SQLite built).
@@ -164,7 +168,7 @@ impl TryFrom<(&TransactionId, u32, &base::Leg)> for Leg {
             kind,
             address: leg.address().value.clone(),
             asset: leg.asset().id.clone(),
-            amount: leg.amount().to_string(),
+            amount: leg.amount().clone(),
             coin_txid: coin.map(|coin| coin.transaction.id.clone()),
             coin_index: coin.map(|coin| i64::from(coin.index)),
             wallet_index_id: WalletIndexId::of(leg.address(), leg.asset())?,
@@ -196,7 +200,7 @@ impl TryFrom<(&BlockId, &Reward)> for Leg {
             kind: REWARD,
             address: reward.address.value.clone(),
             asset: reward.asset.id.clone(),
-            amount: reward.amount.to_string(),
+            amount: reward.amount.clone(),
             coin_txid: None,
             coin_index: None,
             wallet_index_id: WalletIndexId::of(&reward.address, &reward.asset)?,
@@ -258,7 +262,7 @@ impl Leg {
             kind: ADJUSTMENT,
             address: index.address().value.clone(),
             asset: index.asset.clone(),
-            amount: amount.to_string(),
+            amount: amount.clone(),
             coin_txid: None,
             coin_index: None,
             wallet_index_id: index.clone(),
@@ -283,13 +287,10 @@ impl Leg {
     ///
     /// # Errors
     ///
-    /// When its amount, kind or `amount_usd` does not decode.
+    /// When its kind does not decode.
     pub(crate) fn follow(&mut self, running: &mut Running) -> error::Result<()> {
         let signed = self.signed()?;
-        let counted = match &self.amount_usd {
-            Some(usd) => usd.parse().context("a stored USD value does not decode")?,
-            None => Decimal::zero(),
-        };
+        let counted = self.amount_usd.clone().unwrap_or_else(Decimal::zero);
         running.total += &signed;
         match self.kind {
             ADJUSTMENT => {}
@@ -304,11 +305,11 @@ impl Leg {
         }
         running.seq += 1;
         self.seq = Some(running.seq);
-        self.total = Some(running.total.to_string());
-        self.total_received = Some(running.received.to_string());
-        self.total_sent = Some(running.sent.to_string());
-        self.total_received_usd = Some(running.received_usd.to_string());
-        self.total_sent_usd = Some(running.sent_usd.to_string());
+        self.total = Some(running.total.clone());
+        self.total_received = Some(running.received.clone());
+        self.total_sent = Some(running.sent.clone());
+        self.total_received_usd = Some(running.received_usd.clone());
+        self.total_sent_usd = Some(running.sent_usd.clone());
         Ok(())
     }
 
@@ -318,13 +319,13 @@ impl Leg {
     ///
     /// # Errors
     ///
-    /// When its amount or kind does not decode.
+    /// When its kind does not decode.
     pub(crate) fn price(&mut self, asset: &NetworkAsset, usd: &Decimal) -> error::Result<()> {
         let unit =
             (0..asset.decimals).fold(Decimal::from(1_u64), |unit, _| unit * Decimal::from(10_u64));
         let value = (self.signed()? * usd.clone()).checked_div(&unit);
         let value = value.unwrap_or_else(Decimal::zero).truncate(USD_DIGITS);
-        self.amount_usd = Some(value.to_string());
+        self.amount_usd = Some(value);
         Ok(())
     }
 
@@ -333,12 +334,9 @@ impl Leg {
     ///
     /// # Errors
     ///
-    /// When the stored amount or kind does not decode.
+    /// When the stored kind does not decode.
     pub(crate) fn signed(&self) -> error::Result<Decimal> {
-        let amount: Decimal = self
-            .amount
-            .parse()
-            .context("a stored amount does not decode")?;
+        let amount = self.amount.clone();
         Ok(match self.kind {
             0 | 3 | REWARD | ADJUSTMENT => amount,
             1 | 2 | 4 => Decimal::zero() - amount,
@@ -361,10 +359,7 @@ impl Leg {
             network: network.clone(),
             id: self.asset,
         };
-        let amount: Decimal = self
-            .amount
-            .parse()
-            .context("a stored amount does not decode")?;
+        let amount = self.amount;
         let coin = match (self.coin_txid, self.coin_index) {
             (Some(txid), Some(index)) => Some(Coin {
                 transaction: base::TransactionId::new(network.clone(), txid),
@@ -438,7 +433,7 @@ impl Legs {
     ///
     /// # Errors
     ///
-    /// When an amount or kind does not decode.
+    /// When a kind does not decode.
     pub(crate) fn price(
         &mut self,
         assets: &[NetworkAsset],
@@ -574,16 +569,16 @@ pub(crate) mod db {
             id: String,
             #[diesel(sql_type = BigInt)]
             seq: i64,
-            #[diesel(sql_type = Text)]
-            total: String,
-            #[diesel(sql_type = Text)]
-            total_received: String,
-            #[diesel(sql_type = Text)]
-            total_sent: String,
-            #[diesel(sql_type = Text)]
-            total_received_usd: String,
-            #[diesel(sql_type = Text)]
-            total_sent_usd: String,
+            #[diesel(sql_type = dsql::sql_types::Amount)]
+            total: Decimal,
+            #[diesel(sql_type = dsql::sql_types::Amount)]
+            total_received: Decimal,
+            #[diesel(sql_type = dsql::sql_types::Amount)]
+            total_sent: Decimal,
+            #[diesel(sql_type = dsql::sql_types::Amount)]
+            total_received_usd: Decimal,
+            #[diesel(sql_type = dsql::sql_types::Amount)]
+            total_sent_usd: Decimal,
         }
         // Where each wallet index of `?1` (a JSON list of ids) continues from
         // at position `?2`: the highest seq it has ever kept (0: none) and the
@@ -617,22 +612,20 @@ pub(crate) mod db {
         .bind::<BigInt, _>(position)
         .load(conn)
         .await?;
-        let parse = |text: &str| -> error::Result<Decimal> {
-            text.parse().context("a stored total does not decode")
-        };
-        rows.into_iter()
+        Ok(rows
+            .into_iter()
             .map(|row| {
                 let running = Running {
                     seq: row.seq,
-                    total: parse(&row.total)?,
-                    received: parse(&row.total_received)?,
-                    sent: parse(&row.total_sent)?,
-                    received_usd: parse(&row.total_received_usd)?,
-                    sent_usd: parse(&row.total_sent_usd)?,
+                    total: row.total,
+                    received: row.total_received,
+                    sent: row.total_sent,
+                    received_usd: row.total_received_usd,
+                    sent_usd: row.total_sent_usd,
                 };
-                Ok((row.id, running))
+                (row.id, running)
             })
-            .collect()
+            .collect())
     }
 
     /// Appends `legs`, all at `position`, to their indexes' legs: each
@@ -743,7 +736,7 @@ pub(crate) mod db {
             .filter(s.field(leg::coin_txid).eq(leg::coin_txid))
             .filter(s.field(leg::coin_index).eq(leg::coin_index))
             .filter(s.field(leg::block).is_not_null());
-        let rows: Vec<String> = diesel::update(
+        let amounts: Vec<Decimal> = diesel::update(
             leg::table
                 .filter(leg::wallet_index_id.eq(index.as_ref()))
                 .filter(leg::kind.eq(0))
@@ -757,10 +750,6 @@ pub(crate) mod db {
         .returning(leg::amount)
         .load(conn)
         .await?;
-        let amounts = rows
-            .into_iter()
-            .map(|amount| amount.parse().context("a stored amount does not decode"))
-            .collect::<error::Result<Vec<Decimal>>>()?;
         Ok((!amounts.is_empty()).then(|| Decimal::total(&amounts)))
     }
 
@@ -791,11 +780,11 @@ pub(crate) mod db {
                 leg::block.eq(None::<String>),
                 leg::position.eq(None::<i64>),
                 leg::seq.eq(None::<i64>),
-                leg::total.eq(None::<String>),
-                leg::total_received.eq(None::<String>),
-                leg::total_sent.eq(None::<String>),
-                leg::total_received_usd.eq(None::<String>),
-                leg::total_sent_usd.eq(None::<String>),
+                leg::total.eq(None::<Decimal>),
+                leg::total_received.eq(None::<Decimal>),
+                leg::total_sent.eq(None::<Decimal>),
+                leg::total_received_usd.eq(None::<Decimal>),
+                leg::total_sent_usd.eq(None::<Decimal>),
             ))
             .execute(conn)
             .await
@@ -975,46 +964,48 @@ mod tests {
     }
 
     /// `leg`'s amount_usd and USD totals.
-    fn usd(leg: &Leg) -> [Option<&str>; 3] {
+    fn usd(leg: &Leg) -> [Option<String>; 3] {
         [
-            leg.amount_usd.as_deref(),
-            leg.total_received_usd.as_deref(),
-            leg.total_sent_usd.as_deref(),
+            &leg.amount_usd,
+            &leg.total_received_usd,
+            &leg.total_sent_usd,
         ]
+        .map(|usd| usd.as_ref().map(ToString::to_string))
     }
 
     #[test]
     fn follow_counts_usd_as_received_and_sent_move() {
+        let some = |usd: &str| Some(usd.to_owned());
         let mut running = start();
         let mut received = leg(0, 150_000_000);
         follow_at(&mut received, &mut running, "64000.5");
         assert_eq!(
             usd(&received),
-            [Some("96000.75"), Some("96000.75"), Some("0")]
+            [some("96000.75"), some("96000.75"), some("0")]
         );
         let mut spent = leg(1, 1);
         follow_at(&mut spent, &mut running, "64000");
         assert_eq!(
             usd(&spent),
-            [Some("-0.00064"), Some("96000.75"), Some("0.00064")],
+            [some("-0.00064"), some("96000.75"), some("0.00064")],
             "signed; cut to 8 digits"
         );
         let mut adjusted = leg(ADJUSTMENT, 5);
         follow_at(&mut adjusted, &mut running, "1");
         assert_eq!(
             usd(&adjusted)[1..],
-            [Some("96000.75"), Some("0.00064")],
+            [some("96000.75"), some("0.00064")],
             "an adjustment counts as neither"
         );
         let mut unpriced = leg(0, 100_000_000);
         unpriced.follow(&mut running).unwrap();
         assert_eq!(
             usd(&unpriced),
-            [None, Some("96000.75"), Some("0.00064")],
+            [None, some("96000.75"), some("0.00064")],
             "no price: null, counts 0"
         );
         let mut tiny = leg(0, 1);
         follow_at(&mut tiny, &mut running, "3000");
-        assert_eq!(tiny.amount_usd.as_deref(), Some("0.00003"));
+        assert_eq!(usd(&tiny)[0], some("0.00003"));
     }
 }

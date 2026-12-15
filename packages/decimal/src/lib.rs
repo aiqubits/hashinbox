@@ -30,6 +30,24 @@ use num_bigint::{BigInt, BigUint, Sign};
 )]
 pub struct Decimal(pub(crate) BigDecimal);
 
+// The wire form is decimal text, never a JSON number. Parsing on read uses the
+// same validation and canonicalization as every other untrusted amount.
+#[cfg(feature = "serde")]
+impl serde::Serialize for Decimal {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for Decimal {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        String::deserialize(deserializer)?
+            .parse()
+            .map_err(serde::de::Error::custom)
+    }
+}
+
 impl Decimal {
     /// Longest accepted decimal text, in bytes.
     ///

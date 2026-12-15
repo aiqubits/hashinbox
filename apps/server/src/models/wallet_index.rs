@@ -281,13 +281,13 @@ pub(crate) mod db {
         indexed_through: Option<i64>,
         behind_tip: Option<i64>,
         finality_at: Option<i64>,
-        balance_confirmed: Option<String>,
-        balance_confirmed_received: Option<String>,
-        balance_confirmed_sent: Option<String>,
-        balance_confirmed_received_usd: Option<String>,
-        balance_confirmed_sent_usd: Option<String>,
-        balance_confirmed_spendable: Option<String>,
-        balance_pending: Option<String>,
+        balance_confirmed: Option<Decimal>,
+        balance_confirmed_received: Option<Decimal>,
+        balance_confirmed_sent: Option<Decimal>,
+        balance_confirmed_received_usd: Option<Decimal>,
+        balance_confirmed_sent_usd: Option<Decimal>,
+        balance_confirmed_spendable: Option<Decimal>,
+        balance_pending: Option<Decimal>,
         keyed: bool,
     }
 
@@ -310,13 +310,21 @@ pub(crate) mod db {
                 indexed_through: row.indexed_through,
                 behind_tip: row.behind_tip,
                 finality_at: row.finality_at,
-                balance_confirmed: row.balance_confirmed,
-                balance_confirmed_received: row.balance_confirmed_received,
-                balance_confirmed_sent: row.balance_confirmed_sent,
-                balance_confirmed_received_usd: row.balance_confirmed_received_usd,
-                balance_confirmed_sent_usd: row.balance_confirmed_sent_usd,
-                balance_confirmed_spendable: row.balance_confirmed_spendable,
-                balance_pending: row.balance_pending,
+                balance_confirmed: row.balance_confirmed.map(|value| value.to_string()),
+                balance_confirmed_received: row
+                    .balance_confirmed_received
+                    .map(|value| value.to_string()),
+                balance_confirmed_sent: row.balance_confirmed_sent.map(|value| value.to_string()),
+                balance_confirmed_received_usd: row
+                    .balance_confirmed_received_usd
+                    .map(|value| value.to_string()),
+                balance_confirmed_sent_usd: row
+                    .balance_confirmed_sent_usd
+                    .map(|value| value.to_string()),
+                balance_confirmed_spendable: row
+                    .balance_confirmed_spendable
+                    .map(|value| value.to_string()),
+                balance_pending: row.balance_pending.map(|value| value.to_string()),
                 keyed: row.keyed,
                 indexed_at: row.indexed_at,
             })
@@ -409,17 +417,22 @@ pub(crate) mod db {
         if ids.is_empty() {
             return Ok(Vec::new());
         }
-        let held: Vec<(String, String, String, String)> = wi::table
+        let held: Vec<(String, String, String, String, Option<Decimal>)> = wi::table
             .filter(wi::id.eq_any(ids))
             .filter(wi::keyed)
-            .filter(wi::balance_pending.ne("0"))
-            .filter(wi::balance_pending.not_like("-%"))
-            .select((wi::chain, wi::network, wi::address, wi::asset))
+            .select((
+                wi::chain,
+                wi::network,
+                wi::address,
+                wi::asset,
+                wi::balance_pending,
+            ))
             .load(conn)
             .await?;
         Ok(held
             .into_iter()
-            .map(|(chain, network, address, asset)| {
+            .filter(|(.., pending)| pending.as_ref().is_some_and(|n| *n > Decimal::zero()))
+            .map(|(chain, network, address, asset, _)| {
                 let network = Network::new(base::Chain::new(chain), network);
                 let asset = Asset {
                     network: network.clone(),
@@ -793,25 +806,19 @@ pub(crate) mod db {
     #[diesel(table_name = wallet_index_with_balance)]
     pub(crate) struct Spending {
         pub(crate) id: String,
-        balance_confirmed_spendable: Option<String>,
+        balance_confirmed_spendable: Option<Decimal>,
     }
 
     impl Spending {
         /// Whether it can spend `takes` (signed: what a send takes is
         /// negative): its `balance_confirmed_spendable` (zero while unknown) plus
         /// `takes` stays at or above zero.
-        ///
-        /// # Errors
-        ///
-        /// When a stored amount does not decode.
-        pub(crate) fn can_spend(&self, takes: Decimal) -> error::Result<bool> {
-            let spendable: Decimal = self
+        pub(crate) fn can_spend(&self, takes: Decimal) -> bool {
+            let spendable = self
                 .balance_confirmed_spendable
-                .as_deref()
-                .unwrap_or("0")
-                .parse()
-                .context("a stored balance does not decode")?;
-            Ok(spendable + takes >= Decimal::zero())
+                .clone()
+                .unwrap_or_else(Decimal::zero);
+            spendable + takes >= Decimal::zero()
         }
     }
 
