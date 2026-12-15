@@ -79,7 +79,9 @@ Each flag of `serve` has an env fallback:
 - `--db` (`HASHINBOX_DB`): the SQLite file, default `.data/hashinbox.db`; image: `/data/hashinbox.db`.
   A Postgres build (`--no-default-features --features pg`) takes a `postgres://` URL; with
   `?sslmode=require` it connects only over TLS, the server's certificate checked against the
-  system's roots.
+  system's roots. For a server whose certificate comes from a private CA (`UnknownIssuer`), set both
+  `SSL_CERT_FILE=/path/to/ca.pem` and `SSL_CERT_DIR=/etc/ssl/certs`: the file alone replaces the
+  system's roots, for node connections too.
 - `--bind` (`HASHINBOX_BIND`): default `127.0.0.1:8080`; image: `0.0.0.0:8080`, port 8080.
 - `--tls-terminated-upstream` (`HASHINBOX_TLS_TERMINATED_UPSTREAM`): allows a non-loopback bind;
   the image runs with it.
