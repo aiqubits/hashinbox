@@ -27,6 +27,9 @@ impl From<DieselError> for Error {
                 }
                 DatabaseErrorKind::ClosedConnection => (Kind::Unavailable, "the store is down"),
                 _ if is_busy(info.message()) => (Kind::Unavailable, "the store is busy"),
+                _ if is_refused(info.message()) => {
+                    (Kind::InvalidArgument, "a value the store cannot hold")
+                }
                 _ => (Kind::Internal, "the store failed"),
             },
             _ => (Kind::Internal, "the store failed"),
@@ -74,6 +77,13 @@ fn is_busy(message: &str) -> bool {
     message.contains("database is locked")
         || message.contains("database is busy")
         || message.contains("lock timeout")
+}
+
+/// Whether Postgres refused a value SQLite holds: a text with a NUL, or one
+/// too long for its index.
+fn is_refused(message: &str) -> bool {
+    message.contains("invalid byte sequence for encoding")
+        || (message.contains("index row size") && message.contains("exceeds"))
 }
 
 #[cfg(test)]
@@ -134,6 +144,13 @@ mod tests {
         let waited = "canceling statement due to lock timeout";
         let waited = database(DatabaseErrorKind::Unknown, waited);
         assert_eq!(waited.kind, Kind::Unavailable);
+        for refused in [
+            "invalid byte sequence for encoding \"UTF8\": 0x00",
+            "index row size 4072 exceeds btree version 4 maximum 2704 for index \"x\"",
+        ] {
+            let refused = database(DatabaseErrorKind::Unknown, refused);
+            assert_eq!(refused.kind, Kind::InvalidArgument);
+        }
         let other = database(DatabaseErrorKind::Unknown, "no such table: x");
         assert_eq!(other.kind, Kind::Internal);
     }

@@ -1865,7 +1865,7 @@ async fn kept_logs_go_to_the_table_list_newest_first_and_prune() {
             tracing::info!(target: "index.step", outcome = "first", "Index step finished");
             tracing::warn!(target: "index.reorg", from = 3, "Kept blocks reorged");
         });
-        tracing::info!(target: "api", "No network's");
+        tracing::info!(target: "api", "No network's\0");
     }
     .with_subscriber(dispatch)
     .await;
@@ -1876,6 +1876,7 @@ async fn kept_logs_go_to_the_table_list_newest_first_and_prune() {
     })
     .await;
     assert_eq!(all["logs"][0]["target"], "api", "newest first");
+    assert_eq!(all["logs"][0]["message"], "No network's", "without its NUL");
     assert_eq!(all["logs"][0]["network"], Value::Null);
     let at = "/v1/logs?network=bitcoin/regtest";
     let (_, page) = call(&router, Method::GET, &format!("{at}&limit=1"), None).await;
