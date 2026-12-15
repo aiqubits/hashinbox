@@ -17,6 +17,7 @@
 //!   keyset paging, a key out as a cursor and back;
 //! - [`choose!`], [`sqlite!`] and [`pg!`]: what differs per backend, picked
 //!   when building.
+//! - [`batch`] and [`empty`]: a schema run on a database that holds none.
 //!
 //! One backend per build: feature `sqlite` (the default) or `pg`. Queries
 //! use [`prelude`], which brings diesel's prelude with diesel-async's
@@ -36,7 +37,7 @@ mod page;
 mod tx;
 mod types;
 
-pub use backend::batch;
+pub use backend::{batch, empty};
 pub use conn::{Backend, Config, Conn, Pool, Pooled, with_conn};
 #[cfg(feature = "sqlite")]
 pub use conn::{OnConnect, Raw};

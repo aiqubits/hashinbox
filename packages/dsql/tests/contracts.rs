@@ -197,6 +197,19 @@ async fn set_number(conn: &mut Conn, value: i64) -> QueryResult<()> {
 }
 
 #[tokio::test]
+async fn a_database_is_empty_until_it_holds_a_table() {
+    database(1, async |db| {
+        let mut conn = db.conn().await;
+        assert!(!dsql::empty(&mut conn).await?);
+        conn.batch_execute("DROP TABLE entries; DROP TABLE amounts")
+            .await?;
+        assert!(dsql::empty(&mut conn).await?);
+        Ok(())
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn commits_and_rollbacks_are_visible_from_another_connection() {
     database(2, async |db| {
         let mut writer = db.conn().await;

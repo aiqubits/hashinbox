@@ -33,6 +33,28 @@ pub async fn batch(conn: &mut Conn, sql: &str) -> diesel::QueryResult<()> {
     conn.batch_execute(sql).await
 }
 
+/// Whether the database holds no table, view or index yet (Postgres: its
+/// current schema): what a schema is installed into.
+///
+/// # Errors
+///
+/// When the catalog is not read.
+pub async fn empty(conn: &mut Conn) -> diesel::QueryResult<bool> {
+    use diesel_async::RunQueryDsl as _;
+
+    let none = crate::choose!(
+        [sqlite] => "NOT EXISTS (SELECT 1 FROM sqlite_schema)",
+        [pg] => "NOT EXISTS (
+            SELECT 1 FROM pg_class
+            JOIN pg_namespace ON pg_namespace.oid = pg_class.relnamespace
+            WHERE pg_namespace.nspname = current_schema()
+        )",
+    );
+    diesel::select(diesel::dsl::sql::<diesel::sql_types::Bool>(none))
+        .get_result(conn)
+        .await
+}
+
 /// Its items or statements when built for SQLite, nothing otherwise: one of
 /// a pair of functions with the same name, the other in [`pg!`](crate::pg).
 #[cfg(feature = "sqlite")]
