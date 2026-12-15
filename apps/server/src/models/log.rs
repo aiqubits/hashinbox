@@ -12,7 +12,7 @@
 use std::collections::BTreeMap;
 
 use base::{Address, Chain, Network};
-use diesel::{prelude::*, sqlite::Sqlite};
+use diesel::prelude::*;
 use serde::Serialize;
 
 use super::{Json, schema::log, transaction::TransactionId, wallet::WalletId};
@@ -21,7 +21,7 @@ use super::{Json, schema::log, transaction::TransactionId, wallet::WalletId};
 #[derive(
     Clone, Debug, PartialEq, Eq, Queryable, Selectable, Insertable, Serialize, utoipa::ToSchema,
 )]
-#[diesel(table_name = log, check_for_backend(Sqlite))]
+#[diesel(table_name = log, check_for_backend(dsql::Backend))]
 #[schema(as = LogEntry)]
 pub(crate) struct Log {
     /// Its id, newest highest: given as it is kept, so the same on the live

@@ -5,10 +5,10 @@ use std::fmt::Debug;
 use diesel::{
     deserialize::{self, FromSql, FromSqlRow},
     expression::AsExpression,
-    serialize::{self, IsNull, Output, ToSql},
+    serialize::{self, Output, ToSql},
     sql_types::Text,
-    sqlite::{Sqlite, SqliteValue},
 };
+use dsql::Backend;
 use serde::{Serialize, de::DeserializeOwned};
 
 /// `T` stored as its JSON text.
@@ -16,10 +16,9 @@ use serde::{Serialize, de::DeserializeOwned};
 #[diesel(sql_type = Text)]
 pub(crate) struct Json<T>(pub(crate) T);
 
-impl<T: Serialize + Debug> ToSql<Text, Sqlite> for Json<T> {
-    fn to_sql<'b>(&'b self, out: &mut Output<'b, '_, Sqlite>) -> serialize::Result {
-        out.set_value(serde_json::to_string(&self.0)?);
-        Ok(IsNull::No)
+impl<T: Serialize + Debug> ToSql<Text, Backend> for Json<T> {
+    fn to_sql<'b>(&'b self, out: &mut Output<'b, '_, Backend>) -> serialize::Result {
+        dsql::write_text(serde_json::to_string(&self.0)?, out)
     }
 }
 
@@ -30,9 +29,11 @@ impl<T: Serialize> Serialize for Json<T> {
     }
 }
 
-impl<T: DeserializeOwned> FromSql<Text, Sqlite> for Json<T> {
-    fn from_sql(value: SqliteValue<'_, '_, '_>) -> deserialize::Result<Self> {
-        let text = <String as FromSql<Text, Sqlite>>::from_sql(value)?;
+impl<T: DeserializeOwned> FromSql<Text, Backend> for Json<T> {
+    fn from_sql(
+        value: <Backend as diesel::backend::Backend>::RawValue<'_>,
+    ) -> deserialize::Result<Self> {
+        let text = <String as FromSql<Text, Backend>>::from_sql(value)?;
         Ok(Self(serde_json::from_str(&text)?))
     }
 }
@@ -44,16 +45,17 @@ impl<T: DeserializeOwned> FromSql<Text, Sqlite> for Json<T> {
 #[diesel(sql_type = Text)]
 pub(crate) struct PackedScopes(pub(crate) scope::Scopes);
 
-impl ToSql<Text, Sqlite> for PackedScopes {
-    fn to_sql<'b>(&'b self, out: &mut Output<'b, '_, Sqlite>) -> serialize::Result {
-        out.set_value(serde_json::to_string(&self.0.pack())?);
-        Ok(IsNull::No)
+impl ToSql<Text, Backend> for PackedScopes {
+    fn to_sql<'b>(&'b self, out: &mut Output<'b, '_, Backend>) -> serialize::Result {
+        dsql::write_text(serde_json::to_string(&self.0.pack())?, out)
     }
 }
 
-impl FromSql<Text, Sqlite> for PackedScopes {
-    fn from_sql(value: SqliteValue<'_, '_, '_>) -> deserialize::Result<Self> {
-        let text = <String as FromSql<Text, Sqlite>>::from_sql(value)?;
+impl FromSql<Text, Backend> for PackedScopes {
+    fn from_sql(
+        value: <Backend as diesel::backend::Backend>::RawValue<'_>,
+    ) -> deserialize::Result<Self> {
+        let text = <String as FromSql<Text, Backend>>::from_sql(value)?;
         Ok(Self(scope::Scopes::unpack(&serde_json::from_str(&text)?)?))
     }
 }

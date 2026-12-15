@@ -12,13 +12,13 @@ use base::{Address, Asset, Network};
 use crate::{db::Db, models::wallet_index};
 
 /// [`Store`] of `network` at its confirmed position, over the pool.
-pub(crate) struct Sqlite {
+pub(crate) struct SqlStore {
     db: Db,
     network: Network,
     confirmed: i64,
 }
 
-impl Sqlite {
+impl SqlStore {
     /// `network`'s indexes over `db`, read at `confirmed`.
     pub(crate) const fn new(db: Db, network: Network, confirmed: i64) -> Self {
         Self {
@@ -30,7 +30,7 @@ impl Sqlite {
 }
 
 #[async_trait::async_trait]
-impl Store for Sqlite {
+impl Store for SqlStore {
     async fn select(&mut self, selector: &Selector) -> ::error::Result<Vec<Index>> {
         let (network, confirmed) = (&self.network, self.confirmed);
         dsql::with_conn(&self.db, async |c| {

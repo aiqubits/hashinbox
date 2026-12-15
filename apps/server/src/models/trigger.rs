@@ -10,7 +10,7 @@ use ::trigger::{
     selection::Selector,
 };
 use base::{Asset, Assets, Decimal, Network};
-use diesel::{prelude::*, sqlite::Sqlite};
+use diesel::prelude::*;
 use serde::{Deserialize, Serialize};
 use tasks::Job;
 
@@ -137,7 +137,7 @@ impl Condition for Check {
 
 /// One `trigger` row; the API shows it as is.
 #[derive(Clone, Debug, Queryable, Selectable, Insertable, Serialize, utoipa::ToSchema)]
-#[diesel(table_name = triggers, check_for_backend(Sqlite))]
+#[diesel(table_name = triggers, check_for_backend(dsql::Backend))]
 pub(crate) struct Trigger {
     /// Its slug: 1 to 64 of `[a-z0-9-]`.
     pub(crate) id: String,

@@ -1,6 +1,6 @@
 //! Triggers on a SQLite temp file: tags, selector resolution in
 //! `models::WalletIndex`, confirmed and pending balances, the store a round
-//! reads (`usecase::trigger::Sqlite`), `send` over it, the stored JSON and
+//! reads (`usecase::trigger::SqlStore`), `send` over it, the stored JSON and
 //! the rows. How a trigger evaluates is the `trigger` package's own tests.
 
 use error::ResultExt as _;
@@ -25,7 +25,7 @@ use crate::{
         wallet_index::WalletIndex,
     },
     usecase::{
-        trigger::Sqlite,
+        trigger::SqlStore,
         workers::{
             broadcast::SendIntent,
             trigger::actions::{SendInput, Transfer},
@@ -666,7 +666,7 @@ fn plan(store: &mut Store, send: &SendInput, this: &[&str]) -> error::Result<Pla
     let confirmed = int(TIP)?;
     let db = store.db.clone();
     let jobs = store.run(async |_| {
-        let mut store = Sqlite::new(db, network.clone(), confirmed);
+        let mut store = SqlStore::new(db, network.clone(), confirmed);
         let mut on = Context::new(&mut store, &fees, &assets, &network, 100_000, None);
         let kept = on.select(&kept).await?;
         Transfer.run(send, &mut on.with(kept)).await

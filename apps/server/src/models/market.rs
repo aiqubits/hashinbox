@@ -4,7 +4,7 @@
 //! answers.
 
 use base::Decimal;
-use diesel::{prelude::*, sqlite::Sqlite};
+use diesel::prelude::*;
 
 use super::schema::market;
 
@@ -12,7 +12,7 @@ use super::schema::market;
 #[derive(
     Clone, Debug, PartialEq, Eq, Queryable, Selectable, serde::Serialize, utoipa::ToSchema,
 )]
-#[diesel(table_name = market, check_for_backend(Sqlite))]
+#[diesel(table_name = market, check_for_backend(dsql::Backend))]
 pub(crate) struct Market {
     /// Its implementation: `binance`, `kraken`, `coinbase`, `bitstamp` or
     /// `coingecko`.

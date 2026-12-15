@@ -35,6 +35,7 @@ impl User2fa {
 pub(crate) mod db {
     #[allow(clippy::wildcard_imports, reason = "the model file's own items")]
     use super::*;
+    use diesel::upsert::excluded;
     use dsql::{Conn, prelude::RunQueryDsl};
 
     /// User `user_id`'s TOTP; not found when none.
@@ -48,13 +49,21 @@ pub(crate) mod db {
 
     /// Keeps `row`, replacing its user's unconfirmed one.
     pub(crate) async fn upsert(conn: &mut Conn, row: &User2fa) -> QueryResult<()> {
-        diesel::replace_into(user_2fa::table)
+        diesel::insert_into(user_2fa::table)
             .values((
                 user_2fa::user_id.eq(&row.user_id),
                 user_2fa::secret.eq(&row.secret),
                 user_2fa::confirmed_at.eq(row.confirmed_at),
                 user_2fa::last_step.eq(row.last_step),
                 user_2fa::created_at.eq(row.created_at),
+            ))
+            .on_conflict(user_2fa::user_id)
+            .do_update()
+            .set((
+                user_2fa::secret.eq(excluded(user_2fa::secret)),
+                user_2fa::confirmed_at.eq(excluded(user_2fa::confirmed_at)),
+                user_2fa::last_step.eq(excluded(user_2fa::last_step)),
+                user_2fa::created_at.eq(excluded(user_2fa::created_at)),
             ))
             .execute(conn)
             .await

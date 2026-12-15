@@ -6,14 +6,14 @@
 //! timeout) is only logged (`rpc.http`).
 
 use super::schema::network_endpoint_failure;
-use diesel::{prelude::*, sqlite::Sqlite};
+use diesel::prelude::*;
 use serde::{Deserialize, Serialize};
 
 /// One record of one node.
 #[derive(
     Clone, Debug, PartialEq, Eq, Queryable, Selectable, Deserialize, Serialize, utoipa::ToSchema,
 )]
-#[diesel(table_name = network_endpoint_failure, check_for_backend(Sqlite))]
+#[diesel(table_name = network_endpoint_failure, check_for_backend(dsql::Backend))]
 #[schema(as = RpcNodeFailure)]
 pub(crate) struct EndpointFailure {
     /// Its id, newest highest; 0 until stored.

@@ -13,7 +13,6 @@ use base::{Address, Addressed as _, Asset, Coin, Decimal, Input, Network, Networ
 use diesel::{
     prelude::*,
     sql_types::{BigInt, Text},
-    sqlite::Sqlite,
 };
 use error::Context as _;
 
@@ -72,7 +71,7 @@ pub(crate) const ADJUSTMENT: i32 = 6;
     serde::Deserialize,
     utoipa::ToSchema,
 )]
-#[diesel(table_name = leg, check_for_backend(Sqlite))]
+#[diesel(table_name = leg, check_for_backend(dsql::Backend))]
 pub(crate) struct Leg {
     pub(crate) id: String,
     /// Its block; null while pending, and for an adjustment.

@@ -13,7 +13,7 @@ use std::{
 };
 
 use base::Decimal;
-use diesel::{prelude::*, sqlite::Sqlite, upsert::excluded};
+use diesel::{prelude::*, upsert::excluded};
 
 use super::{market::Quote, schema::market_candle_1h};
 
@@ -31,7 +31,7 @@ use super::{market::Quote, schema::market_candle_1h};
     serde::Serialize,
     utoipa::ToSchema,
 )]
-#[diesel(table_name = market_candle_1h, check_for_backend(Sqlite))]
+#[diesel(table_name = market_candle_1h, check_for_backend(dsql::Backend))]
 pub(crate) struct MarketCandle1h {
     /// The market (`market.name`) it is of.
     pub(crate) market: String,

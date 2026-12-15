@@ -1,4 +1,4 @@
-//! The job queue: [`Sqlite`], `tasks::Store` on the one file (every statement
+//! The job queue: [`SqlStore`], `tasks::Store` on the database (every statement
 //! is the [`Task`] model's), and [`Queue`], it telling each kind's queue
 //! when to look again.
 
@@ -10,23 +10,23 @@ use crate::{
     models::{Task, int, task},
 };
 
-/// The job queue the server runs: the SQLite store, signalling its writes.
-pub(crate) type Queue = Notifying<Sqlite>;
+/// The job queue the server runs: the database's store, signalling its writes.
+pub(crate) type Queue = Notifying<SqlStore>;
 
 /// The queue on `db`.
 pub(crate) fn queue(db: Db) -> Queue {
-    Notifying::new(Sqlite { db })
+    Notifying::new(SqlStore { db })
 }
 
-/// `tasks::Store` on the one SQLite file. Clones share the pool. Every call
-/// is one transaction; SQLite's busy timeout absorbs a locked file, so an
-/// error is final for that call.
+/// `tasks::Store` on the database. Clones share the pool. Every call
+/// is one transaction; the wait for a busy database is the database's own,
+/// so an error is final for that call.
 #[derive(Clone)]
-pub(crate) struct Sqlite {
+pub(crate) struct SqlStore {
     db: Db,
 }
 
-/// `value` as a SQLite integer, or the job is not storable.
+/// `value` as a stored integer, or the job is not storable.
 fn stored(value: u64) -> Result<i64, StoreError> {
     int(value).map_err(|error| StoreError::Invalid(format!("{error:#}")))
 }
@@ -37,7 +37,7 @@ fn row(job: &Job) -> Result<Task, StoreError> {
 }
 
 #[async_trait::async_trait]
-impl Store for Sqlite {
+impl Store for SqlStore {
     async fn enqueue(&self, job: Job, unique: bool) -> Result<Admission, StoreError> {
         let (row, now) = (row(&job)?, stored(tasks::now())?);
         let mut conn = self.db.conn().await?;
@@ -126,9 +126,9 @@ mod tests {
     use super::*;
 
     /// The store on a fresh file, and what keeps the file.
-    async fn store() -> ((Db, tempfile::TempDir), Sqlite) {
+    async fn store() -> ((Db, tempfile::TempDir), SqlStore) {
         let (db, directory) = crate::tests::support::db::fresh().await;
-        ((db.clone(), directory), Sqlite { db })
+        ((db.clone(), directory), SqlStore { db })
     }
 
     tasks::store_contract!(store);
