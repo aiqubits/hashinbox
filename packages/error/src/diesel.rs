@@ -68,9 +68,12 @@ fn violated(info: &dyn DatabaseErrorInformation) -> (Option<String>, Option<Stri
     (Some(named.to_owned()), column)
 }
 
-/// Whether SQLite answered that another writer holds the store.
+/// Whether the database answered that another writer holds the store:
+/// SQLite's lock, or Postgres' lock timeout.
 fn is_busy(message: &str) -> bool {
-    message.contains("database is locked") || message.contains("database is busy")
+    message.contains("database is locked")
+        || message.contains("database is busy")
+        || message.contains("lock timeout")
 }
 
 #[cfg(test)]
@@ -128,6 +131,9 @@ mod tests {
         assert_eq!(missing.kind, Kind::FailedPrecondition);
         let locked = database(DatabaseErrorKind::Unknown, "database is locked");
         assert_eq!(locked.kind, Kind::Unavailable);
+        let waited = "canceling statement due to lock timeout";
+        let waited = database(DatabaseErrorKind::Unknown, waited);
+        assert_eq!(waited.kind, Kind::Unavailable);
         let other = database(DatabaseErrorKind::Unknown, "no such table: x");
         assert_eq!(other.kind, Kind::Internal);
     }

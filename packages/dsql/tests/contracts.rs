@@ -278,6 +278,29 @@ async fn commits_and_rollbacks_are_visible_from_another_connection() {
 }
 
 #[tokio::test]
+async fn a_write_waits_for_the_write_before_it() {
+    database(2, async |db| {
+        let (mut first, mut second) = (db.conn().await, db.conn().await);
+        let before = number(&mut first).await?;
+        // Each reads, waits, then writes what it read plus one: side by side,
+        // one of the two would be lost.
+        let add = async |conn: &mut Conn| {
+            dsql::begin(conn, async |tx| {
+                let read = number(tx).await?;
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                set_number(tx, read + 1).await
+            })
+            .await
+        };
+        let (one, other) = tokio::join!(add(&mut first), add(&mut second));
+        one.and(other)?;
+        assert_eq!(number(&mut first).await?, before + 2);
+        Ok(())
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn nested_calls_belong_to_the_outer_transaction() {
     database(2, async |db| {
         let mut conn = db.conn().await;

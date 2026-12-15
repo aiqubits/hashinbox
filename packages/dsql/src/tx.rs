@@ -10,11 +10,19 @@ use crate::Conn;
 type Manager = <Conn as AsyncConnection>::TransactionManager;
 
 /// How a write starts: SQLite takes the write lock at once, so a write
-/// never fails to upgrade a read lock midway; Postgres uses read committed.
+/// never fails to upgrade a read lock midway; Postgres uses read committed,
+/// and takes its write lock next ([`WRITER`]).
 #[cfg(feature = "sqlite")]
 const WRITE: &str = "BEGIN IMMEDIATE";
 #[cfg(feature = "pg")]
 const WRITE: &str = "BEGIN ISOLATION LEVEL READ COMMITTED";
+
+/// Postgres: the schema's one write lock, held until the transaction ends
+/// and waited for at most 5 s. Under it each statement (read committed)
+/// sees every write before it, committed.
+#[cfg(feature = "pg")]
+const WRITER: &str = "SET LOCAL lock_timeout = '5s'; \
+    SELECT pg_advisory_xact_lock(1685287276, hashtext(current_schema()::text))";
 
 /// How a read starts: one snapshot. Postgres refuses a write in it.
 #[cfg(feature = "sqlite")]
@@ -25,6 +33,11 @@ const READ: &str = "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY";
 /// Runs `work` in one write transaction on `conn`: `Ok` commits, `Err`
 /// rolls back. When `conn` is already in a transaction, `work` runs in it:
 /// no savepoint, the outer one commits or rolls back all of it.
+///
+/// Writes run one at a time on every backend, so what `work` reads no other
+/// write changes before it commits: SQLite has one write lock; on Postgres
+/// the transaction takes its schema's. A write that waits too long for the
+/// one before it (SQLite: the busy timeout; Postgres: 5 s) fails.
 ///
 /// `work` must propagate database errors. On Postgres a statement error aborts
 /// the transaction: swallowing it can make `COMMIT` roll back without reporting
@@ -45,7 +58,26 @@ pub async fn begin<T, E>(
 where
     E: From<diesel::result::Error>,
 {
-    run(conn, WRITE, work).await
+    if in_transaction(conn)? {
+        return work(conn).await;
+    }
+    run(conn, WRITE, async |conn: &mut Conn| {
+        alone(conn).await?;
+        work(conn).await
+    })
+    .await
+}
+
+/// Makes the write just started the only one: `BEGIN IMMEDIATE` did.
+#[cfg(feature = "sqlite")]
+async fn alone(_conn: &mut Conn) -> QueryResult<()> {
+    Ok(())
+}
+
+/// Makes the write just started the only one: it takes [`WRITER`].
+#[cfg(feature = "pg")]
+async fn alone(conn: &mut Conn) -> QueryResult<()> {
+    diesel_async::SimpleAsyncConnection::batch_execute(conn, WRITER).await
 }
 
 /// Runs `work` in one read transaction (one snapshot) on `conn`, or reuses the
