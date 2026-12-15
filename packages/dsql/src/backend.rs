@@ -1,22 +1,27 @@
-//! What differs per backend, picked when building: a value ([`choose`]) or
-//! whole items ([`sqlite!`](crate::sqlite) and [`pg!`](crate::pg)).
+//! What differs per backend, picked when building: a value
+//! ([`choose!`](crate::choose)) or whole items
+//! ([`sqlite!`](crate::sqlite) and [`pg!`](crate::pg)).
 
 use diesel_async::SimpleAsyncConnection as _;
 
 use crate::Conn;
 
-/// The value of the backend built: SQL text that differs, such as
-/// `?1` against `$1`.
-#[cfg(feature = "sqlite")]
-pub fn choose<T>(sqlite: T, _pg: T) -> T {
-    sqlite
-}
-
-/// The value of the backend built: SQL text that differs, such as
-/// `?1` against `$1`.
-#[cfg(feature = "pg")]
-pub fn choose<T>(_sqlite: T, pg: T) -> T {
-    pg
+/// The expression for the backend built, with explicit backend labels.
+/// Only the selected expression is evaluated.
+///
+/// ```
+/// let _sql = dsql::choose!(
+///     [sqlite] => "SELECT ?1",
+///     [pg] => "SELECT $1",
+/// );
+/// ```
+#[macro_export]
+macro_rules! choose {
+    ([sqlite] => $sqlite:expr, [pg] => $pg:expr $(,)?) => {{
+        $crate::sqlite! { let value = $sqlite; }
+        $crate::pg! { let value = $pg; }
+        value
+    }};
 }
 
 /// Runs `sql`, statements separated by `;`, with no result: a schema.

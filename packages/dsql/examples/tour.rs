@@ -177,9 +177,14 @@ async fn main() -> error::Result<()> {
 
     // A schema per backend: amounts are TEXT on SQLite, NUMERIC on Postgres
     // (whose schema also runs `dsql::PG_SUM_DECIMAL`).
-    let schema = "CREATE TABLE note (id TEXT PRIMARY KEY, body TEXT NOT NULL, tags TEXT NOT NULL, at BIGINT NOT NULL, price TEXT)";
-    let pg_schema = "CREATE TABLE note (id TEXT PRIMARY KEY, body TEXT NOT NULL, tags TEXT NOT NULL, at BIGINT NOT NULL, price NUMERIC)";
-    dsql::batch(&mut conn, dsql::choose(schema, pg_schema)).await?;
+    dsql::batch(
+        &mut conn,
+        dsql::choose!(
+            [sqlite] => "CREATE TABLE note (id TEXT PRIMARY KEY, body TEXT NOT NULL, tags TEXT NOT NULL, at BIGINT NOT NULL, price TEXT)",
+            [pg] => "CREATE TABLE note (id TEXT PRIMARY KEY, body TEXT NOT NULL, tags TEXT NOT NULL, at BIGINT NOT NULL, price NUMERIC)",
+        ),
+    )
+    .await?;
 
     // 1. Standalone: `insert` opens its own transaction.
     insert(

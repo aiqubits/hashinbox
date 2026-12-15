@@ -398,9 +398,9 @@ async fn invalid_or_oversized_database_amounts_fail_to_decode() {
         let mut conn = db.conn().await;
         let oversized = format!("1{}", "0".repeat(Decimal::MAX_LEN));
         for value in ["NaN", "Infinity", "-Infinity", &oversized] {
-            let result = diesel::sql_query(dsql::choose(
-                "SELECT ?1 AS amount",
-                "SELECT CAST($1 AS monetary) AS amount",
+            let result = diesel::sql_query(dsql::choose!(
+                [sqlite] => "SELECT ?1 AS amount",
+                [pg] => "SELECT CAST($1 AS monetary) AS amount",
             ))
             .bind::<Text, _>(value)
             .get_result::<AmountValue>(&mut conn)
