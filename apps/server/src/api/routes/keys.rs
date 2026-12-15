@@ -167,7 +167,10 @@ async fn create(
         &secret,
         now(),
     )?;
-    dsql::with_conn(&state.db, async |c| user_key::db::insert(c, &key).await).await?;
+    dsql::with_conn(&state.db, async |c| {
+        dsql::begin(c, async |tx| user_key::db::insert(tx, &key).await).await
+    })
+    .await?;
     tracing::info!(target: events::AUTH_KEY_CREATED, key = key.id, user = user.id);
     let secret = secret.reveal().to_owned();
     Ok((StatusCode::CREATED, Json(CreateResponse { key, secret })))

@@ -219,7 +219,7 @@ async fn remove(
     // The index and its progress.
     let (_, index) = wallets::index_id(&state.container, &path.wallet()?, &path.asset)?;
     let removed = dsql::with_conn(&state.db, async |c| {
-        wallet_index::db::delete(c, &index).await
+        dsql::begin(c, async |tx| wallet_index::db::delete(tx, &index).await).await
     });
     ensure!(removed.await? != 0, NotFound, "no such index");
     Ok(StatusCode::NO_CONTENT)

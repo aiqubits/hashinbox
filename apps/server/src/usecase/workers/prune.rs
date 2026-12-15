@@ -78,7 +78,11 @@ impl Prune {
             let Some(line) = self.line(&network) else {
                 continue;
             };
-            block::db::delete_unused_below(conn, &network.key(), int(line)?).await?;
+            let (network, line) = (network.key(), int(line)?);
+            dsql::begin(conn, async |tx| {
+                block::db::delete_unused_below(tx, &network, line).await
+            })
+            .await?;
         }
         Ok(())
     }

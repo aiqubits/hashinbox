@@ -2158,6 +2158,34 @@ async fn prune(db: &Db) {
         .unwrap();
 }
 
+/// A prune waits for the write before it, on every backend: the empty block
+/// 3 that write gives a transaction is not deleted from under it.
+#[tokio::test]
+async fn pruning_waits_for_the_write_that_fills_a_block() {
+    use dsql::prelude::SimpleAsyncConnection as _;
+    let (storage, db, directory) = seeded().await;
+    prunable(&storage, &db).await;
+    let mut writer = db.conn().await.unwrap();
+    let filled = dsql::begin(&mut writer, async |tx| {
+        let late = r#"INSERT INTO "transaction"
+            (id, block, chain, network, txid, "order", state, bytes, position)
+            SELECT 'bitcoin.regtest.late', id, chain, network, 'late', 0, 1, x'', position
+            FROM block WHERE chain = 'bitcoin' AND network = 'regtest' AND position = 3"#;
+        tx.batch_execute(&super::support::db::blobs(late)).await?;
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        Ok::<_, diesel::result::Error>(())
+    });
+    let pruned = async {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        prune(&db).await;
+    };
+    let (filled, ()) = tokio::join!(filled, pruned);
+    filled.unwrap();
+    let kept = blocks(&directory).await;
+    assert!(kept.iter().any(|(position, _)| *position == 3), "{kept:?}");
+    assert_eq!(rows(&directory, "late").await.0.len(), 1);
+}
+
 #[tokio::test]
 async fn pruning_deletes_empty_blocks_and_reads_the_same() {
     let (storage, db, directory) = seeded().await;

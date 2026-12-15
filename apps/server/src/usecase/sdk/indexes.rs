@@ -70,7 +70,10 @@ impl WalletIndexStore for Stores {
 
     async fn move_start(&self, index: &WalletIndex, start: u64) -> ::error::Result<()> {
         dsql::with_conn(&self.db, async |c| {
-            wallet_index::db::move_start(c, index, start).await
+            dsql::begin(c, async |tx| {
+                wallet_index::db::move_start(tx, index, start).await
+            })
+            .await
         })
         .await
     }
@@ -83,7 +86,10 @@ impl WalletIndexStore for Stores {
     ) -> ::error::Result<()> {
         let (address, asset) = (&index.address, Some(index.asset.id.as_str()));
         dsql::with_conn(&self.db, async |c| {
-            wallet_index::db::update_state(c, address, asset, state, reason).await
+            dsql::begin(c, async |tx| {
+                wallet_index::db::update_state(tx, address, asset, state, reason).await
+            })
+            .await
         })
         .await?;
         Ok(())
