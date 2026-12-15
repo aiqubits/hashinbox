@@ -1,8 +1,9 @@
 //! Temp databases: a migrated one alone ([`fresh`]) or with the scripted
 //! network's rows ([`seeded`]). On SQLite a file in a temporary directory; on
 //! Postgres a schema named after that directory, in the disposable database
-//! `HASHINBOX_TEST_DATABASE_URL` names (its user may create schemas; they are
-//! left behind).
+//! `HASHINBOX_TEST_DATABASE_URL` names: its user may create schemas (they are
+//! left behind), and it lends each running test a pool's connections (16
+//! tests at once want `max_connections` above the default 100).
 
 use dsql::prelude::SimpleAsyncConnection as _;
 
