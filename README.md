@@ -63,16 +63,31 @@ All data lives in the database `/data/hashinbox.db`, inside the volume `hashinbo
 `-v hashinbox:/data`: without it, removing the container deletes the database, wallets and keys
 included. Back up the volume, not the container.
 
+That is `hashinbox-lite`, the SQLite build. The image also holds `hashinbox`, the Postgres build;
+all data then lives in that database:
+
+```bash
+docker run -p 8080:8080 --entrypoint hashinbox \
+  -e HASHINBOX_DB=postgres://user:password@host/database \
+  ghcr.io/hashinbox/hashinbox:latest serve --tls-terminated-upstream
+```
+
 ## Options
 
 Each flag of `serve` has an env fallback:
 
 - `--db` (`HASHINBOX_DB`): the SQLite file, default `.data/hashinbox.db`; image: `/data/hashinbox.db`.
+  A Postgres build (`--no-default-features --features pg`) takes a `postgres://` URL; with
+  `?sslmode=require` it connects only over TLS, the server's certificate checked against the
+  system's roots.
 - `--bind` (`HASHINBOX_BIND`): default `127.0.0.1:8080`; image: `0.0.0.0:8080`, port 8080.
 - `--tls-terminated-upstream` (`HASHINBOX_TLS_TERMINATED_UPSTREAM`): allows a non-loopback bind;
   the image runs with it.
 - `--config` (`HASHINBOX_CONFIG`): the first-account preset; `--log-level` (`HASHINBOX_LOG_LEVEL`).
 - Image: volume `/data`, uid 10001; health check `GET /health`.
+
+`hashinbox migration` creates the schema in an empty database and exits; `serve` does that first
+too.
 
 ## Develop
 
