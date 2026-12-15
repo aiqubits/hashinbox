@@ -949,6 +949,8 @@ pub(crate) mod db {
             format!("({})", parts.join(join))
         };
         match selector {
+            // Postgres refuses `IN ()`.
+            Selector::Ids(ids) if ids.is_empty() => "FALSE".to_owned(),
             Selector::Ids(ids) => {
                 binds.extend(ids.iter().cloned());
                 format!("wi.id IN ({})", vec!["?"; ids.len()].join(", "))

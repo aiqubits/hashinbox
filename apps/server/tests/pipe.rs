@@ -254,6 +254,7 @@ fn leaves_pick_exactly_their_fully_indexed_indexes() {
         )
         .is_empty()
     );
+    assert!(ids(&Selector::Ids(Vec::new()), &mut store).is_empty());
 }
 
 #[test]
