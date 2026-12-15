@@ -209,8 +209,8 @@ pub(crate) mod db {
             blocker: Option<i64>,
         }
 
-        let due: Vec<Due> = diesel::sql_query(
-            "SELECT
+        let due: Vec<Due> = diesel::sql_query(dsql::choose!(
+            [sqlite] => "SELECT
                 job.id,
                 (SELECT MIN(other.id) FROM q other
                  WHERE other.status IN (0, 1)
@@ -220,7 +220,17 @@ pub(crate) mod db {
              FROM q job
              WHERE job.kind = ?1 AND job.status IN (0, 1) AND job.run_at <= ?2
              ORDER BY job.id",
-        )
+            [pg] => "SELECT
+                job.id,
+                (SELECT MIN(other.id) FROM q other
+                 WHERE other.status IN (0, 1)
+                   AND CONFLICTS(other.topic, job.topic)
+                   AND BLOCKS(other.id, other.status, other.run_at, other.attempts, job.id, $2)
+                ) AS blocker
+             FROM q job
+             WHERE job.kind = $1 AND job.status IN (0, 1) AND job.run_at <= $2
+             ORDER BY job.id",
+        ))
         .bind::<Text, _>(kind)
         .bind::<BigInt, _>(now)
         .load(conn)
@@ -339,12 +349,18 @@ pub(crate) mod db {
         if let Some(network) = filter.network {
             query = query
                 .filter(
-                    sql::<Bool>("json_extract(input, '$.chain') = ")
-                        .bind::<Text, _>(network.chain.to_string()),
+                    sql::<Bool>(dsql::choose!(
+                        [sqlite] => "json_extract(input, '$.chain') = ",
+                        [pg] => "input::json ->> 'chain' = ",
+                    ))
+                    .bind::<Text, _>(network.chain.to_string()),
                 )
                 .filter(
-                    sql::<Bool>("json_extract(input, '$.network') = ")
-                        .bind::<Text, _>(network.name.clone()),
+                    sql::<Bool>(dsql::choose!(
+                        [sqlite] => "json_extract(input, '$.network') = ",
+                        [pg] => "input::json ->> 'network' = ",
+                    ))
+                    .bind::<Text, _>(network.name.clone()),
                 );
         }
         if let Some(kind) = filter.kind {

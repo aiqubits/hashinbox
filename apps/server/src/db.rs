@@ -8,7 +8,6 @@
 //! it. There are no migrations: an empty database gets the schema once
 //! ([`Db::open`]).
 
-use diesel::prelude::*;
 use error::Context as _;
 
 /// The build's schema and its starting rows.
@@ -27,7 +26,7 @@ diesel::define_sql_function! {
 dsql::sqlite! {
     use std::{sync::Arc, time::Duration};
 
-    use diesel::connection::SimpleConnection as _;
+    use diesel::{connection::SimpleConnection as _, prelude::*};
     use error::{Kind, Wrap as _};
 
     /// How long a statement waits for another connection's lock.

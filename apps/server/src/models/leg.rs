@@ -583,8 +583,8 @@ pub(crate) mod db {
         // at position `?2`: the highest seq it has ever kept (0: none) and the
         // totals of its last mined leg (or adjustment) at or below `?2`
         // (`last`; '0': none, or USD totals of a leg kept before they were).
-        let rows: Vec<Row> = diesel::sql_query(
-            "
+        let rows: Vec<Row> = diesel::sql_query(dsql::choose!(
+            [sqlite] => "
             SELECT
                 i.value AS id,
                 (
@@ -606,7 +606,29 @@ pub(crate) mod db {
                 ORDER BY l.position DESC, l.seq DESC
                 LIMIT 1
             )",
-        )
+            [pg] => "
+            SELECT
+                i.value AS id,
+                (
+                    SELECT COALESCE(MAX(seq), 0)
+                    FROM leg
+                    WHERE wallet_index_id = i.value
+                ) AS seq,
+                COALESCE(last.total, 0) AS total,
+                COALESCE(last.total_received, 0) AS total_received,
+                COALESCE(last.total_sent, 0) AS total_sent,
+                COALESCE(last.total_received_usd, 0) AS total_received_usd,
+                COALESCE(last.total_sent_usd, 0) AS total_sent_usd
+            FROM json_array_elements_text($1::json) AS i (value)
+            LEFT JOIN leg last ON last.id = (
+                SELECT l.id
+                FROM leg l
+                WHERE l.wallet_index_id = i.value
+                  AND l.position <= $2
+                ORDER BY l.position DESC, l.seq DESC NULLS LAST
+                LIMIT 1
+            )",
+        ))
         .bind::<Text, _>(serde_json::to_string(indexes).wrap(error::Kind::Internal)?)
         .bind::<BigInt, _>(position)
         .load(conn)

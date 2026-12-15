@@ -313,8 +313,8 @@ pub(crate) mod db {
     /// one seek for its `keep`th newest id, then one range of `log_job`
     /// below it.
     pub(crate) async fn delete_beyond_per_job(conn: &mut Conn, keep: i64) -> QueryResult<usize> {
-        diesel::sql_query(
-            "WITH cut AS MATERIALIZED (
+        diesel::sql_query(dsql::choose!(
+            [sqlite] => "WITH cut AS MATERIALIZED (
                 SELECT j.job_id, (
                     SELECT c.id FROM log c WHERE c.job_id = j.job_id
                     ORDER BY c.id DESC LIMIT 1 OFFSET ?
@@ -325,7 +325,18 @@ pub(crate) mod db {
                 SELECT l.id FROM cut CROSS JOIN log l
                 ON l.job_id = cut.job_id AND l.id < cut.below
             )",
-        )
+            [pg] => "WITH cut AS MATERIALIZED (
+                SELECT j.job_id, (
+                    SELECT c.id FROM log c WHERE c.job_id = j.job_id
+                    ORDER BY c.id DESC LIMIT 1 OFFSET $1
+                ) AS below
+                FROM (SELECT DISTINCT job_id FROM log WHERE job_id IS NOT NULL) j
+            )
+            DELETE FROM log WHERE id IN (
+                SELECT l.id FROM cut JOIN log l
+                ON l.job_id = cut.job_id AND l.id < cut.below
+            )",
+        ))
         .bind::<diesel::sql_types::BigInt, _>(keep.saturating_sub(1))
         .execute(conn)
         .await
@@ -338,8 +349,8 @@ pub(crate) mod db {
         conn: &mut Conn,
         keep: i64,
     ) -> QueryResult<usize> {
-        diesel::sql_query(
-            "WITH cut AS MATERIALIZED (
+        diesel::sql_query(dsql::choose!(
+            [sqlite] => "WITH cut AS MATERIALIZED (
                 SELECT n.chain, n.network, (
                     SELECT c.id FROM log c
                     WHERE c.chain IS n.chain AND c.network IS n.network AND c.job_id IS NULL
@@ -352,7 +363,24 @@ pub(crate) mod db {
                 ON l.chain IS cut.chain AND l.network IS cut.network AND l.id < cut.below
                 WHERE l.job_id IS NULL
             )",
-        )
+            [pg] => "WITH cut AS MATERIALIZED (
+                SELECT n.chain, n.network, (
+                    SELECT c.id FROM log c
+                    WHERE c.chain IS NOT DISTINCT FROM n.chain
+                      AND c.network IS NOT DISTINCT FROM n.network
+                      AND c.job_id IS NULL
+                    ORDER BY c.id DESC LIMIT 1 OFFSET $1
+                ) AS below
+                FROM (SELECT DISTINCT chain, network FROM log) n
+            )
+            DELETE FROM log WHERE id IN (
+                SELECT l.id FROM cut JOIN log l
+                ON l.chain IS NOT DISTINCT FROM cut.chain
+                AND l.network IS NOT DISTINCT FROM cut.network
+                AND l.id < cut.below
+                WHERE l.job_id IS NULL
+            )",
+        ))
         .bind::<diesel::sql_types::BigInt, _>(keep.saturating_sub(1))
         .execute(conn)
         .await
