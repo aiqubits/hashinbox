@@ -63,8 +63,8 @@ All data lives in the database `/data/hashinbox.db`, inside the volume `hashinbo
 `-v hashinbox:/data`: without it, removing the container deletes the database, wallets and keys
 included. Back up the volume, not the container.
 
-That is `hashinbox-lite`, the SQLite build. The image also holds `hashinbox`, the Postgres build;
-all data then lives in that database:
+That is `hashinbox-lite`, the SQLite build. The image also holds `hashinbox`, the Postgres build
+(Postgres 16 or newer); all data then lives in that database:
 
 ```bash
 docker run -p 8080:8080 --entrypoint hashinbox \
