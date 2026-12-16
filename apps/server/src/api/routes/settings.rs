@@ -124,10 +124,7 @@ async fn write(
     // Stored (a slow hash, maybe) before the connection is taken.
     let written = written.stored().await?;
     let at = now();
-    dsql::with_conn(&state.db, async |c| {
-        dsql::begin(c, async |tx| setting::write(tx, &written, at).await).await
-    })
-    .await?;
+    dsql::with_conn(&state.db, async |c| setting::write(c, &written, at).await).await?;
     // Logged with the value only when the setting is public.
     if written.public {
         tracing::info!(target: events::SETTING_CHANGED, key = written.key, value = %written.value);

@@ -387,9 +387,7 @@ async fn delete(
     Path(path): Path<TriggerPath>,
 ) -> Result<StatusCode, Error> {
     scope::require!(session, "com.hashinbox.triggers");
-    let deleted = dsql::with_conn(&state.db, async |c| {
-        dsql::begin(c, async |tx| trigger::db::delete(tx, &path.id).await).await
-    });
+    let deleted = dsql::with_conn(&state.db, async |c| trigger::db::delete(c, &path.id).await);
     ensure!(deleted.await? != 0, NotFound, "no such trigger");
     Ok(StatusCode::NO_CONTENT)
 }

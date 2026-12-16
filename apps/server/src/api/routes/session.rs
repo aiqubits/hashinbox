@@ -292,12 +292,9 @@ async fn delete(
         // Every session the caller's issuer (its user, or its key) issued
         // until now refused.
         let (user, at) = (&session.user.id, now());
-        dsql::with_conn(&state.db, async |c| {
-            dsql::begin(c, async |tx| match &session.claims.client {
-                Client::User(_) => user::db::invalidate(tx, user, at).await,
-                Client::Key(id) => user_key::db::invalidate(tx, user, id, at).await,
-            })
-            .await
+        dsql::with_conn(&state.db, async |c| match &session.claims.client {
+            Client::User(_) => user::db::invalidate(c, user, at).await,
+            Client::Key(id) => user_key::db::invalidate(c, user, id, at).await,
         })
         .await?;
     }

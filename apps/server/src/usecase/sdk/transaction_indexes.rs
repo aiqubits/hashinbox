@@ -26,10 +26,7 @@ impl TransactionIndexStore for Stores {
     async fn insert(&self, index: &dyn IntoIndex<TransactionIndex>) -> ::error::Result<()> {
         let index = index.index().await?;
         dsql::with_conn(&self.db, async |c| {
-            dsql::begin(c, async |tx| {
-                transaction_index::db::insert(tx, &index).await
-            })
-            .await
+            transaction_index::db::insert(c, &index).await
         })
         .await
     }
@@ -44,10 +41,7 @@ impl TransactionIndexStore for Stores {
     async fn move_start(&self, index: &TransactionIndex, start: u64) -> ::error::Result<()> {
         let id = id(index)?;
         dsql::with_conn(&self.db, async |c| {
-            dsql::begin(c, async |tx| {
-                transaction_index::db::move_start(tx, &id, start).await
-            })
-            .await
+            transaction_index::db::move_start(c, &id, start).await
         })
         .await
     }
@@ -60,10 +54,7 @@ impl TransactionIndexStore for Stores {
     ) -> ::error::Result<()> {
         let id = id(index)?;
         dsql::with_conn(&self.db, async |c| {
-            dsql::begin(c, async |tx| {
-                transaction_index::db::update_state(tx, &id, state, reason).await
-            })
-            .await
+            transaction_index::db::update_state(c, &id, state, reason).await
         })
         .await?;
         Ok(())
@@ -104,7 +95,7 @@ impl TransactionIndexStore for Stores {
     async fn delete(&self, index: &TransactionIndex) -> ::error::Result<()> {
         let id = id(index)?;
         dsql::with_conn(&self.db, async |c| {
-            dsql::begin(c, async |tx| transaction_index::db::delete(tx, &id).await).await
+            transaction_index::db::delete(c, &id).await
         })
         .await?;
         Ok(())

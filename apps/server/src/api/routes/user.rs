@@ -158,10 +158,7 @@ async fn update(
     // spares it alone.
     let at = now();
     dsql::with_conn(&state.db, async |c| {
-        dsql::begin(c, async |tx| {
-            user::db::update_password_hash(tx, &user.id, &hash, at).await
-        })
-        .await
+        user::db::update_password_hash(c, &user.id, &hash, at).await
     })
     .await?;
     let (scopes, amr) = (session.claims.scopes.clone(), session.claims.amr.clone());
