@@ -269,6 +269,28 @@ async fn a_sender_short_of_funds_sends_nothing() {
     assert!(fixture.sent().is_empty());
 }
 
+/// Its funds are checked after the write of its wallet before it.
+#[tokio::test]
+async fn a_payment_waits_for_the_write_of_its_wallet_before_it() {
+    let fixture = Fixture::new(&["1"], Vec::new()).await;
+    let mut conn = fixture.db.conn().await.unwrap();
+    let wait = |millis| tokio::time::sleep(std::time::Duration::from_millis(millis));
+    let before = dsql::begin(&mut conn, async |tx| {
+        dsql::lock(tx, "wallet", "bitcoin.regtest.sender").await?;
+        wait(400).await;
+        assert!(fixture.sent().is_empty(), "the payment waits");
+        Ok::<_, error::Error>(())
+    });
+    let payment = async {
+        wait(100).await;
+        fixture.run().await
+    };
+    let (before, payment) = tokio::join!(before, payment);
+    before.unwrap();
+    assert!(matches!(payment, Ack::Again(_, None)));
+    assert_eq!(fixture.sent(), [vec![1]]);
+}
+
 #[tokio::test]
 async fn a_sender_paused_after_queueing_still_sends() {
     let fixture = Fixture::new(&["1"], Vec::new()).await;

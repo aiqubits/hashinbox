@@ -13,7 +13,7 @@ use crate::models::{
     transaction::{self, Transaction, TransactionId},
     transaction_index::{self, Why},
 };
-use crate::usecase::indexes::transaction as indexes;
+use crate::usecase::{indexes::transaction as indexes, network_label};
 
 /// Index `index`'s id: its transaction's.
 fn id(index: &TransactionIndex) -> error::Result<TransactionId> {
@@ -74,6 +74,7 @@ impl TransactionIndexStore for Stores {
         let id = id(index)?;
         let mut conn = self.db.conn().await?;
         dsql::begin(&mut conn, async |tx| {
+            dsql::lock(tx, "network", &network_label(index.network())).await?;
             // Found: its outcome on its transaction row, as a block
             // read would leave it.
             if let Some(found) = confirmed.found {
@@ -90,9 +91,11 @@ impl TransactionIndexStore for Stores {
         let id = id(index)?;
         let mut conn = self.db.conn().await?;
         dsql::begin(&mut conn, async |tx| {
-            // Given up whether or not its transaction is pending.
-            transaction_index::db::give_up(tx, &[&id], Why::Jump.as_str()).await?;
+            dsql::lock(tx, "network", &network_label(index.network())).await?;
             indexes::forget(tx, &[&id], Why::Jump).await?;
+            // Given up whether or not its transaction is pending; after it, as
+            // a payment's own writes go, so the two never wait for each other.
+            transaction_index::db::give_up(tx, &[&id], Why::Jump.as_str()).await?;
             Ok::<_, error::Error>(())
         })
         .await

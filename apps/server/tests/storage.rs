@@ -2158,8 +2158,8 @@ async fn prune(db: &Db) {
         .unwrap();
 }
 
-/// A prune waits for the write before it, on every backend: the empty block
-/// 3 that write gives a transaction is not deleted from under it.
+/// A prune waits for the write of its network before it: the empty block 3
+/// that write gives a transaction is not deleted from under it.
 #[tokio::test]
 async fn pruning_waits_for_the_write_that_fills_a_block() {
     use dsql::prelude::SimpleAsyncConnection as _;
@@ -2167,6 +2167,7 @@ async fn pruning_waits_for_the_write_that_fills_a_block() {
     prunable(&storage, &db).await;
     let mut writer = db.conn().await.unwrap();
     let filled = dsql::begin(&mut writer, async |tx| {
+        dsql::lock(tx, "network", "bitcoin/regtest").await?;
         let late = r#"INSERT INTO "transaction"
             (id, block, chain, network, txid, "order", state, bytes, position)
             SELECT 'bitcoin.regtest.late', id, chain, network, 'late', 0, 1, x'', position

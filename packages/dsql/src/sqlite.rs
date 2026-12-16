@@ -74,7 +74,8 @@ pub(crate) fn placeholders(sql: String) -> String {
     sql
 }
 
-/// Takes the write lock: `BEGIN IMMEDIATE` did.
-pub(crate) async fn lock(_conn: &mut Conn) -> QueryResult<()> {
+/// Nothing to take: a write transaction holds the whole file already
+/// ([`WRITE`]).
+pub(crate) async fn lock(_conn: &mut Conn, _key: &str) -> QueryResult<()> {
     Ok(())
 }

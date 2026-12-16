@@ -228,14 +228,16 @@ pub(crate) mod db {
         Ok(due.into_iter().map(|job| (job.id, job.blocker)).collect())
     }
 
-    /// Marks job `id` skipped at `now`, giving way to `holder`.
+    /// Marks job `id` skipped at `now`, giving way to `holder`; not one a
+    /// late run ended since [`due`] read it.
     pub(crate) async fn skip(
         conn: &mut Conn,
         id: i64,
         holder: i64,
         now: i64,
     ) -> QueryResult<usize> {
-        diesel::update(q::table.find(id))
+        let due = q::status.eq_any([0, 1]).and(q::run_at.le(now));
+        diesel::update(q::table.find(id).filter(due))
             .set((
                 q::status.eq(4),
                 q::reason.eq(format!("skipped: {holder}")),
@@ -246,14 +248,16 @@ pub(crate) mod db {
     }
 
     /// Marks jobs `ids` running until `until`, their attempt counted; them,
-    /// oldest first.
+    /// oldest first. Not one a late run ended since [`due`] read it.
     pub(crate) async fn lease(
         conn: &mut Conn,
         ids: &[i64],
         now: i64,
         until: i64,
     ) -> QueryResult<Vec<(i64, Task)>> {
-        let mut leased: Vec<(i64, Task)> = diesel::update(q::table.filter(q::id.eq_any(ids)))
+        let due = q::status.eq_any([0, 1]).and(q::run_at.le(now));
+        let jobs = q::table.filter(q::id.eq_any(ids)).filter(due);
+        let mut leased: Vec<(i64, Task)> = diesel::update(jobs)
             .set((
                 q::status.eq(1),
                 q::attempts.eq(q::attempts + 1),

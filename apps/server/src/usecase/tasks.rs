@@ -43,9 +43,13 @@ impl Store for SqlStore {
         let mut conn = self.db.conn().await?;
         let admitted = dsql::begin(&mut conn, async |tx| {
             let held = match unique {
-                true => task::db::get_unfinished(tx, &row.kind, &row.topic)
-                    .await
-                    .optional()?,
+                true => {
+                    // Of two at once, one is the duplicate.
+                    dsql::lock(tx, "job", &row.topic).await?;
+                    task::db::get_unfinished(tx, &row.kind, &row.topic)
+                        .await
+                        .optional()?
+                }
                 false => None,
             };
             if let Some(held) = held {
@@ -73,8 +77,10 @@ impl Store for SqlStore {
         if !due.map_err(error::Error::from)? {
             return Ok(Vec::new());
         }
-        // In one write, so no job is claimed twice.
+        // One claim at a time, of every kind: no job is claimed twice, nor two
+        // whose topics conflict.
         let rows = dsql::begin(&mut conn, async |tx| {
+            dsql::lock(tx, "tasks", "claim").await?;
             task::db::expire(tx, &kind, now).await?;
             let mut ids = Vec::new();
             for (id, blocker) in task::db::due(tx, &kind, now).await? {
@@ -120,6 +126,7 @@ impl Store for SqlStore {
 
 #[cfg(test)]
 mod tests {
+    use futures_util::future::join_all;
     use serde_json::json;
     use tasks::{Status, Topic, testing::claim};
 
@@ -132,6 +139,24 @@ mod tests {
     }
 
     tasks::store_contract!(store);
+
+    /// As the workers of two servers on one Postgres ask.
+    #[tokio::test]
+    async fn of_calls_at_once_one_queues_a_unique_job_and_one_claims_it() {
+        let (_kept, store) = store().await;
+        let job = |topic: &str| Job::new(Topic::parse(topic).unwrap(), "k", json!(null)).run_at(0);
+        let admitted = join_all((0..4).map(|_| store.enqueue(job("one"), true))).await;
+        let queued = |admitted: &Result<_, _>| matches!(admitted, Ok(Admission::Queued(_)));
+        assert_eq!(admitted.iter().filter(|one| queued(one)).count(), 1);
+
+        for n in 0..9 {
+            store.enqueue(job(&format!("t{n}")), false).await.unwrap();
+        }
+        let claimed = join_all((0..4).map(|_| claim(&store, "k", 4, 0))).await;
+        let mut ids: Vec<u64> = claimed.iter().flatten().map(|job| job.id.0).collect();
+        ids.sort_unstable();
+        assert_eq!(ids, (1..=10).collect::<Vec<_>>(), "each once");
+    }
 
     #[tokio::test]
     async fn pruning_deletes_only_jobs_that_succeeded_before() {

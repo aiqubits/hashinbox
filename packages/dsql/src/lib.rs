@@ -8,6 +8,8 @@
 //! - [`with_conn`]: a connection borrowed for one piece of work;
 //! - [`begin`] and [`read`]: a write and a read transaction on a connection,
 //!   passing through when it is already in one;
+//! - [`lock`]: one resource (a wallet) kept from the other transactions until
+//!   this one ends;
 //! - [`Json`] and [`text!`]: column types stored as text on every backend;
 //! - `sql_types::Amount` and `sum_decimal` (feature `decimal`): exact
 //!   amounts, `decimal::Decimal` in Rust;
@@ -59,7 +61,7 @@ pub use page::{
 };
 #[cfg(feature = "sqlite")]
 pub use sqlite::{OnConnect, Raw};
-pub use tx::{begin, in_transaction, read};
+pub use tx::{begin, in_transaction, lock, read};
 pub use types::{Json, int, uint, write_text};
 
 /// Diesel, for the paths [`text!`] expands to.

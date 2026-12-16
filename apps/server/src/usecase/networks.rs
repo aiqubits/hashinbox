@@ -14,7 +14,7 @@ use tasks::Worker;
 use error::{Context as _, Error, Kind, ResultExt as _, bail, ensure};
 
 use super::{
-    Open, Served as _, Transport, now,
+    Open, Served as _, Transport, network_label, now,
     tasks::Queue,
     workers::index::{Index, Target},
 };
@@ -282,6 +282,7 @@ pub(crate) async fn add_endpoints(
     // Stored before connected: a restart never forgets a change in use.
     dsql::with_conn(db, async |c| {
         dsql::begin(c, async |tx| {
+            dsql::lock(tx, "nodes", &network_label(network)).await?;
             let mut nodes = stored(tx, network).await?.urls();
             nodes.extend(added);
             let nodes = RpcEndpoints::new(nodes);
@@ -312,6 +313,7 @@ pub(crate) async fn replace_endpoints(
     // Stored before connected: a restart never forgets a change in use.
     dsql::with_conn(db, async |c| {
         dsql::begin(c, async |tx| {
+            dsql::lock(tx, "nodes", &network_label(network)).await?;
             endpoint::db::upsert(tx, network, &nodes).await
         })
         .await
@@ -342,6 +344,7 @@ pub(crate) async fn add_endpoints_each(
     dsql::with_conn(db, async |c| {
         dsql::begin(c, async |tx| {
             for (network, added) in &lists {
+                dsql::lock(tx, "nodes", &network_label(network)).await?;
                 let mut nodes = stored(tx, network).await?.urls();
                 nodes.extend(added.iter().cloned());
                 let nodes = RpcEndpoints::new(nodes);
@@ -379,6 +382,7 @@ pub(crate) async fn remove_endpoint(
     // Stored before connected: a restart never forgets a change in use.
     dsql::with_conn(db, async |c| {
         dsql::begin(c, async |tx| {
+            dsql::lock(tx, "nodes", &network_label(network)).await?;
             let nodes = stored(tx, network).await?;
             ensure!(
                 nodes.iter().any(|node| node.id == id),
@@ -509,6 +513,7 @@ pub(crate) async fn replace_routes(
     // Stored before connected: a restart never forgets a change in use.
     let stored = dsql::with_conn(db, async |c| {
         dsql::begin(c, async |tx| {
+            dsql::lock(tx, "nodes", &network_label(network)).await?;
             let endpoints = stored(tx, network).await?;
             routes.within(&endpoints)?;
             endpoint_route::db::update(tx, &endpoints.ids(), &routes).await

@@ -71,12 +71,13 @@ fn violated(info: &dyn DatabaseErrorInformation) -> (Option<String>, Option<Stri
     (Some(named.to_owned()), column)
 }
 
-/// Whether the database answered that another writer holds the store:
-/// SQLite's lock, or Postgres' lock timeout.
+/// Whether the database answered that another writer is in the way: SQLite's
+/// lock, or Postgres' lock timeout or deadlock.
 fn is_busy(message: &str) -> bool {
     message.contains("database is locked")
         || message.contains("database is busy")
         || message.contains("lock timeout")
+        || message.contains("deadlock detected")
 }
 
 /// Whether Postgres refused a value SQLite holds: a text with a NUL, or one
@@ -141,9 +142,13 @@ mod tests {
         assert_eq!(missing.kind, Kind::FailedPrecondition);
         let locked = database(DatabaseErrorKind::Unknown, "database is locked");
         assert_eq!(locked.kind, Kind::Unavailable);
-        let waited = "canceling statement due to lock timeout";
-        let waited = database(DatabaseErrorKind::Unknown, waited);
-        assert_eq!(waited.kind, Kind::Unavailable);
+        for waited in [
+            "canceling statement due to lock timeout",
+            "deadlock detected",
+        ] {
+            let waited = database(DatabaseErrorKind::Unknown, waited);
+            assert_eq!(waited.kind, Kind::Unavailable);
+        }
         for refused in [
             "invalid byte sequence for encoding \"UTF8\": 0x00",
             "index row size 4072 exceeds btree version 4 maximum 2704 for index \"x\"",

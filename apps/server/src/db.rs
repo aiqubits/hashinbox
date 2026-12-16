@@ -188,6 +188,8 @@ impl Db {
     async fn migrate(&self) -> error::Result<bool> {
         let mut conn = self.conn().await?;
         dsql::begin(&mut conn, async |tx| {
+            // Of two servers started at once, one creates it.
+            dsql::lock(tx, "schema", "create").await?;
             if !dsql::empty(tx).await? {
                 // Another application's tables: said here, not by the first query.
                 crate::models::user::db::any(tx)

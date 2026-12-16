@@ -1093,6 +1093,33 @@ async fn two_factor_codes_travel_in_x_totp() {
     }
 }
 
+/// As two servers on one Postgres may get them.
+#[tokio::test(flavor = "multi_thread")]
+async fn of_two_requests_at_once_one_makes_the_root_and_one_uses_the_code() {
+    let (router, db, _directory) = app().await;
+    let create = |email: &str| {
+        let body = json!({"email": email, "name": "root", "password": ROOT_PASSWORD});
+        call(&router, Method::POST, "/v1/users", None, Some(body))
+    };
+    let (one, other) = tokio::join!(create("a@example.com"), create("b@example.com"));
+    let created = [&one, &other].map(|(status, _)| *status == StatusCode::CREATED);
+    assert!(created[0] != created[1], "{one:?} {other:?}");
+    let (_, root) = if created[0] { one } else { other };
+    let (session, id) = (root["token"].as_str(), root["user"]["id"].as_str().unwrap());
+
+    let (status, _) = call(&router, Method::POST, "/v1/user/2fa", session, None).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let row = user_2fa::db::get(&mut db.conn().await.unwrap(), id).await;
+    let code = totp::code(&row.unwrap().secret, now() / totp::STEP);
+    let confirm = || {
+        let at = (Method::POST, "/v1/user/2fa/confirm");
+        call_totp(&router, at, session, Some(&code), None)
+    };
+    let (one, other) = tokio::join!(confirm(), confirm());
+    let used = [&one, &other].map(|(status, ..)| *status == StatusCode::NO_CONTENT);
+    assert!(used[0] != used[1], "{one:?} {other:?}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_login_session_past_half_its_ttl_is_renewed_in_x_session() {
     let (router, db, _directory) = app().await;

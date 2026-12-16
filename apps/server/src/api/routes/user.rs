@@ -217,6 +217,7 @@ async fn start_two_factor(
     let uri = totp::uri(&row.secret, TOTP_ISSUER, &user.email);
     dsql::with_conn(&state.db, async |c| {
         dsql::begin(c, async |tx| {
+            dsql::lock(tx, "user", &row.user_id).await?;
             let kept = user_2fa::db::get(tx, &row.user_id).await.optional()?;
             ensure!(
                 kept.is_none_or(|kept| kept.confirmed_at.is_none()),

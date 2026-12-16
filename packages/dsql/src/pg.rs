@@ -1,9 +1,12 @@
 //! Postgres: what `dsql` does its own way on it. `sqlite.rs` has the same
 //! names.
 
-use diesel::{ConnectionError, ConnectionResult, QueryResult};
+use std::time::Duration;
+
+use diesel::{ConnectionError, ConnectionResult, QueryResult, sql_types::Text};
 use diesel_async::{
-    AnsiTransactionManager, SimpleAsyncConnection as _, pooled_connection::SetupCallback,
+    AnsiTransactionManager, RunQueryDsl as _, SimpleAsyncConnection as _,
+    pooled_connection::SetupCallback,
 };
 use error::Wrap as _;
 use rustls_platform_verifier::BuilderVerifierExt as _;
@@ -14,14 +17,8 @@ use crate::Config;
 /// A connection of the backend built: Postgres, natively async.
 pub type Conn = diesel_async::AsyncPgConnection;
 
-/// How a write starts. Its write lock comes next ([`WRITER`]).
+/// How a write starts: each statement sees what was committed before it.
 pub(crate) const WRITE: &str = "BEGIN ISOLATION LEVEL READ COMMITTED";
-
-/// The schema's one write lock, held until the transaction ends and waited
-/// for at most 5 s. Under it each statement (read committed) sees every
-/// write before it, committed.
-const WRITER: &str = "SET LOCAL lock_timeout = '5s'; \
-    SELECT pg_advisory_xact_lock(1685287276, hashtext(current_schema()::text))";
 
 /// How a read starts: one snapshot, in which Postgres refuses a write.
 pub(crate) const READ: &str = "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY";
@@ -42,10 +39,10 @@ pub(crate) const EMPTY: &str = "NOT EXISTS (
 )";
 
 /// How the pool of `config` opens a connection.
-pub(crate) fn setup(_config: &Config) -> error::Result<SetupCallback<Conn>> {
-    let tls = tls().wrap(error::Kind::Internal)?;
+pub(crate) fn setup(config: &Config) -> error::Result<SetupCallback<Conn>> {
+    let (busy, tls) = (config.busy_timeout, tls().wrap(error::Kind::Internal)?);
     Ok(Box::new(move |url| {
-        Box::pin(connect(url.to_owned(), tls.clone()))
+        Box::pin(connect(url.to_owned(), busy, tls.clone()))
     }))
 }
 
@@ -59,11 +56,11 @@ fn tls() -> Result<MakeRustlsConnect, rustls::Error> {
     Ok(MakeRustlsConnect::new(config))
 }
 
-/// A connection to `url`, over `tls` as the URL's `sslmode` asks: `disable`
-/// never, `prefer` (the default) when the server offers it, `require` always.
-/// A certificate that does not verify fails the connection; it is never
-/// retried without TLS.
-async fn connect(url: String, tls: MakeRustlsConnect) -> ConnectionResult<Conn> {
+/// A connection to `url` whose statements wait at most `busy` for a lock,
+/// over `tls` as the URL's `sslmode` asks: `disable` never, `prefer` (the
+/// default) when the server offers it, `require` always. A certificate that
+/// does not verify fails the connection; it is never retried without TLS.
+async fn connect(url: String, busy: Duration, tls: MakeRustlsConnect) -> ConnectionResult<Conn> {
     let refused = |error: tokio_postgres::Error| {
         // The cause says which: the certificate, the password, the host.
         let cause = std::error::Error::source(&error);
@@ -72,7 +69,11 @@ async fn connect(url: String, tls: MakeRustlsConnect) -> ConnectionResult<Conn> 
     };
     let config: tokio_postgres::Config = url.parse().map_err(refused)?;
     let (client, connection) = config.connect(tls).await.map_err(refused)?;
-    Conn::try_from_client_and_connection(client, connection).await
+    let mut conn = Conn::try_from_client_and_connection(client, connection).await?;
+    conn.batch_execute(&format!("SET lock_timeout = {}", busy.as_millis()))
+        .await
+        .map_err(ConnectionError::CouldntSetupConfiguration)?;
+    Ok(conn)
 }
 
 /// Starts a transaction on `conn` with `sql`.
@@ -80,10 +81,16 @@ pub(crate) async fn start(conn: &mut Conn, sql: &'static str) -> QueryResult<()>
     AnsiTransactionManager::begin_transaction_sql(conn, sql).await
 }
 
-/// Takes the write lock ([`WRITER`]), once `BEGIN` is done: when it fails,
-/// the transaction is rolled back.
-pub(crate) async fn lock(conn: &mut Conn) -> QueryResult<()> {
-    conn.batch_execute(WRITER).await
+/// Takes the advisory lock of `key` in the current schema, held until the
+/// transaction ends.
+pub(crate) async fn lock(conn: &mut Conn, key: &str) -> QueryResult<()> {
+    diesel::sql_query(
+        "SELECT pg_advisory_xact_lock(hashtextextended(current_schema() || '.' || $1, 0))",
+    )
+    .bind::<Text, _>(key)
+    .execute(conn)
+    .await
+    .map(drop)
 }
 
 /// `sql` with its `?` (by order) and `?1` (by number) as `$1`.

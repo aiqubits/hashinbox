@@ -104,8 +104,12 @@ pub(crate) async fn insert(
     user: &User,
     root: bool,
 ) -> error::Result<Result<(), Error>> {
-    if root && user::db::any(conn).await? {
-        return Ok(Err(Error::already_exists("the root user exists already")));
+    if root {
+        // Of two at once, one is the root.
+        dsql::lock(conn, "user", "root").await?;
+        if user::db::any(conn).await? {
+            return Ok(Err(Error::already_exists("the root user exists already")));
+        }
     }
     match user::db::insert(conn, user).await {
         Err(diesel::result::Error::DatabaseError(
@@ -153,6 +157,8 @@ pub(crate) async fn root_exists(conn: &mut Conn, root_exists: &AtomicBool) -> Re
 pub(crate) async fn use_code(conn: &mut Conn, user: &User, code: String) -> Result<User2fa, Error> {
     let (id, at) = (&user.id, now());
     dsql::begin(conn, async |tx| {
+        // A code sent twice at once is used once.
+        dsql::lock(tx, "user", id).await?;
         let Some(row) = user_2fa::db::get(tx, id).await.optional()? else {
             bail!(NotFound, "two-factor was not started");
         };

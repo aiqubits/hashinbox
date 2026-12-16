@@ -13,7 +13,10 @@ use crate::models::{
     uint, wallet, wallet_index,
     wallet_index::WalletIndexId,
 };
-use crate::usecase::indexes::{transaction as transactions, wallet as wallets};
+use crate::usecase::{
+    indexes::{transaction as transactions, wallet as wallets},
+    network_label,
+};
 
 #[async_trait::async_trait]
 impl WalletIndexStore for Stores {
@@ -103,6 +106,7 @@ impl WalletIndexStore for Stores {
     async fn settle(&self, index: &WalletIndex, holding: &Holding) -> ::error::Result<bool> {
         let mut conn = self.db.conn().await?;
         let settled = dsql::begin(&mut conn, async |tx| {
+            dsql::lock(tx, "network", &network_label(&index.address.network)).await?;
             let id = WalletIndexId::of(&index.address, &index.asset)?;
             let position = int(holding.position)?;
             let stored = leg::db::get_total(tx, &id, position).await?;
@@ -145,6 +149,8 @@ impl WalletIndexStore for Stores {
         let mut conn = self.db.conn().await?;
         dsql::begin(&mut conn, async |tx| {
             let id = WalletIndexId::of(&index.address, &index.asset)?;
+            dsql::lock(tx, "network", &network_label(&index.address.network)).await?;
+            dsql::lock(tx, "wallet", id.wallet.as_ref()).await?;
             if let Some(at) = index.progress.indexed_at {
                 wallets::write_off(tx, &id, at, birthday).await?;
             }

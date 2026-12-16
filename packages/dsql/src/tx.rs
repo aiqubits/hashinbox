@@ -1,5 +1,5 @@
 //! [`begin`] and [`read`]: one transaction on a connection, or the one it is
-//! already in.
+//! already in; [`lock`]: one resource kept from the other transactions.
 
 use diesel::QueryResult;
 use diesel_async::{AsyncConnection, TransactionManager};
@@ -9,14 +9,14 @@ use crate::{Conn, driver};
 /// The connection's own transaction manager.
 type Manager = <Conn as AsyncConnection>::TransactionManager;
 
-/// Runs `work` in one write transaction on `conn`: `Ok` commits, `Err`
-/// rolls back. When `conn` is already in a transaction, `work` runs in it:
-/// no savepoint, the outer one commits or rolls back all of it.
+/// Runs `work`, queries that belong together, in one write transaction on
+/// `conn`: `Ok` commits, `Err` rolls back. When `conn` is already in a
+/// transaction, `work` runs in it: no savepoint, the outer one commits or
+/// rolls back all of it.
 ///
-/// Writes run one at a time on every backend, so what `work` reads no other
-/// write changes before it commits: SQLite has one write lock; on Postgres
-/// the transaction takes its schema's. A write that waits too long for the
-/// one before it (SQLite: the busy timeout; Postgres: 5 s) fails.
+/// It locks nothing by itself: on Postgres another transaction may change
+/// what `work` read before it commits. Work that decides by what it read
+/// takes a [`lock`] first. SQLite runs one write transaction at a time.
 ///
 /// `work` must propagate database errors. On Postgres a statement error aborts
 /// the transaction: swallowing it can make `COMMIT` roll back without reporting
@@ -37,14 +37,26 @@ pub async fn begin<T, E>(
 where
     E: From<diesel::result::Error>,
 {
-    if in_transaction(conn)? {
-        return work(conn).await;
+    run(conn, driver::WRITE, work).await
+}
+
+/// Locks `id` of `resource` (a `wallet`, its id) until `conn`'s transaction
+/// ends: another transaction that locks the same one waits for it, every
+/// other goes on. Taken before the reads it protects. A transaction that
+/// takes two takes them in the same order as any other, or the two wait for
+/// each other and one fails.
+///
+/// On SQLite a write transaction holds the whole file already.
+///
+/// # Errors
+///
+/// Outside a transaction, where nothing would hold it; when it waits longer
+/// than [`crate::Config::busy_timeout`].
+pub async fn lock(conn: &mut Conn, resource: &str, id: &str) -> QueryResult<()> {
+    if !in_transaction(conn)? {
+        return Err(diesel::result::Error::NotInTransaction);
     }
-    run(conn, driver::WRITE, async |conn: &mut Conn| {
-        driver::lock(conn).await?;
-        work(conn).await
-    })
-    .await
+    driver::lock(conn, &format!("{resource}.{id}")).await
 }
 
 /// Runs `work` in one read transaction (one snapshot) on `conn`, or reuses the

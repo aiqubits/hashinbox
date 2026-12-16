@@ -162,6 +162,8 @@ pub(crate) async fn login(db: &Db, login: Login) -> Result<(String, Claimed, Use
     };
     let (id, at) = (&user.id, now());
     let second = async |tx: &mut Conn| {
+        // A code sent twice at once is used once.
+        dsql::lock(tx, "user", id).await?;
         let row = user_2fa::db::get(tx, id).await.optional()?;
         let Some(row) = row.filter(|row| row.confirmed_at.is_some()) else {
             return Ok::<_, Error>(false);

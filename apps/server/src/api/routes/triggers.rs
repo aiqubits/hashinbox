@@ -348,6 +348,7 @@ async fn replace(
     // read and written in one transaction, so a pause between them stays.
     let row = dsql::with_conn(&state.db, async |c| {
         dsql::begin(c, async |tx| {
+            dsql::lock(tx, "trigger", &path.id).await?;
             let kept = trigger::db::get_by_id(tx, &path.id).await.optional()?;
             let kept = kept.ok_or_else(|| Error::not_found("no such trigger"))?;
             let definition = Definition {

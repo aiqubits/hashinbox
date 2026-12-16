@@ -348,8 +348,11 @@ impl Broadcast {
             i32::try_from(job.attempts).wrap(error::Kind::Internal)?,
         );
         let now = i64::try_from(tasks::now()).wrap(error::Kind::Internal)?;
+        let sender = WalletId::of(&task.input().sender())?;
         let mut conn = self.db.conn().await?;
         let recorded = dsql::begin(&mut conn, async |tx| {
+            // Its funds are checked against the sender's other payments.
+            dsql::lock(tx, "wallet", sender.as_ref()).await?;
             // A refusal rolls the write back: nothing recorded.
             write(tx).await?;
             error::ensure!(

@@ -1017,6 +1017,7 @@ async fn a_count_compares_with_a_whole_number_and_a_put_keeps_enabled() {
     assert_eq!(status, StatusCode::OK);
     let mut conn = other.conn().await.unwrap();
     let put = dsql::begin(&mut conn, async |tx| {
+        dsql::lock(tx, "trigger", "fine").await?;
         let put = tokio::spawn({
             let router = router.clone();
             async move { call(&router, Method::PUT, "/v1/triggers/fine", Some(definition)).await }

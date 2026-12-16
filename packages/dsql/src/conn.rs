@@ -32,8 +32,8 @@ pub struct Config {
     /// fails instead of waiting forever. Needs Tokio's time driver
     /// (`enable_time`) on the runtime that asks.
     pub wait_timeout: Duration,
-    /// SQLite: how long a statement waits for another connection's lock.
-    #[cfg(feature = "sqlite")]
+    /// How long a statement waits for another connection's lock before it
+    /// fails.
     pub busy_timeout: Duration,
     /// SQLite: run on each new connection, after the built-in pragmas.
     #[cfg(feature = "sqlite")]
@@ -41,15 +41,14 @@ pub struct Config {
 }
 
 impl Config {
-    /// `url`, at most 4 connections, waited for 5 s; SQLite waits 5 s for a
-    /// lock and runs nothing of the application's own on connect.
+    /// `url`, at most 4 connections, waited for 5 s; a lock is waited for
+    /// 5 s; SQLite runs nothing of the application's own on connect.
     #[must_use]
     pub fn new(url: impl Into<String>) -> Self {
         Self {
             url: url.into(),
             max_size: 4,
             wait_timeout: Duration::from_secs(5),
-            #[cfg(feature = "sqlite")]
             busy_timeout: Duration::from_secs(5),
             #[cfg(feature = "sqlite")]
             on_connect: None,

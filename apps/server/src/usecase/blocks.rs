@@ -6,6 +6,7 @@
 use base::{Block as BaseBlock, Network};
 use dsql::Conn;
 
+use super::network_label;
 use crate::models::{
     Block, block, leg, market_candle_1h::MarketCandles1hExchangeAssetMapCached, network_asset,
     transaction, transaction_index, wallet_index,
@@ -43,6 +44,9 @@ pub(crate) async fn keep(
     candles: &MarketCandles1hExchangeAssetMapCached,
 ) -> error::Result<Vec<Kept>> {
     dsql::begin(conn, async |tx| {
+        if let Some(first) = run.first() {
+            dsql::lock(tx, "network", &network_label(&first.network)).await?;
+        }
         let mut kept = Vec::with_capacity(run.len());
         for base in run {
             let mut block = Block::try_from(base)?;
@@ -121,6 +125,7 @@ pub(crate) async fn delete_from(
 ) -> error::Result<()> {
     let to = from - 1;
     dsql::begin(conn, async |tx| {
+        dsql::lock(tx, "network", &network_label(network)).await?;
         transaction::db::delete_unbroadcast_from(tx, network, from).await?;
         leg::db::delete_kind_from(tx, network, from, leg::ADJUSTMENT).await?;
         leg::db::update_pending_from(tx, network, from).await?;
