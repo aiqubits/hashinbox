@@ -8,7 +8,12 @@
 //! it. There are no migrations: an empty database gets the schema once
 //! ([`Db::open`]).
 
+use std::time::Duration;
+
 use error::Context as _;
+
+/// How long a statement waits for another connection's lock.
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The build's schema and its starting rows.
 const SCHEMA: &str = dsql::choose!(
@@ -24,13 +29,16 @@ diesel::define_sql_function! {
 }
 
 dsql::sqlite! {
-    use std::{sync::Arc, time::Duration};
+    use std::sync::Arc;
 
     use diesel::{connection::SimpleConnection as _, prelude::*};
-    use error::{Kind, Wrap as _};
 
-    /// How long a statement waits for another connection's lock.
-    const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+    /// How the pool of `url` opens, each connection set up by [`on_connect`].
+    fn config(url: dsql::Url) -> dsql::Config {
+        let mut config = dsql::Config::new(url);
+        config.on_connect = Some(Arc::new(on_connect));
+        config
+    }
 
     /// The server's own setup of every connection, after `dsql`'s
     /// (`busy_timeout`, WAL, foreign keys): its pragmas and SQL functions.
@@ -89,6 +97,13 @@ dsql::sqlite! {
     }
 }
 
+dsql::pg! {
+    /// How the pool of `url` opens.
+    fn config(url: dsql::Url) -> dsql::Config {
+        dsql::Config::new(url)
+    }
+}
+
 /// The database's bounded pool. Clones share the pool.
 #[derive(Clone)]
 pub(crate) struct Db {
@@ -103,79 +118,29 @@ impl AsRef<dsql::Pool> for Db {
 }
 
 impl Db {
-    dsql::sqlite! {
-        /// Opens the SQLite file `url`: a path (a relative one resolves
-        /// against the working directory; its folder is created), or a
-        /// `file:` URL, which SQLite reads itself, options included. An empty
-        /// database first gets the schema and its starting rows
-        /// ([`Db::migrate`]), logged `app.db.created`.
-        ///
-        /// # Errors
-        ///
-        /// When the path is empty or does not resolve, its folder is not
-        /// created, the pool does not open or the schema does not apply.
-        pub(crate) async fn open(url: &str) -> error::Result<Self> {
-            error::ensure!(
-                !url.is_empty(),
-                InvalidArgument,
-                "storage path must not be empty"
-            );
-            let file = if url.starts_with("file:") {
-                url.to_owned()
-            } else {
-                let path = std::path::absolute(url)
-                    .wrap(Kind::InvalidArgument)
-                    .context("storage path is not resolvable against the working directory")?;
-                if let Some(folder) = path.parent() {
-                    std::fs::create_dir_all(folder)
-                        .wrap(Kind::Unavailable)
-                        .context("sqlite folder was not created")?;
-                }
-                path.to_str().context("sqlite path is not UTF-8")?.to_owned()
-            };
-            let mut config = dsql::Config::new(&file);
-            config.max_size =
-                std::thread::available_parallelism().map_or(4, |n| n.get().clamp(2, 16));
-            config.busy_timeout = BUSY_TIMEOUT;
-            config.on_connect = Some(Arc::new(on_connect));
-            let pool = dsql::Pool::open(config).context("sqlite pool did not open")?;
-            let db = Self { pool };
-            if db.migrate().await? {
-                tracing::info!(target: crate::events::APP_DB_CREATED, path = %file);
-            }
-            Ok(db)
+    /// Opens the database `url` of this build ([`dsql::Config::url`]). An
+    /// empty one first gets the schema and its starting rows
+    /// ([`Db::migrate`]), logged `app.db.created`.
+    ///
+    /// # Errors
+    ///
+    /// When `url` is another database's, the pool does not open or the
+    /// schema does not apply.
+    pub(crate) async fn open(url: dsql::Url) -> error::Result<Self> {
+        // Logged without its user, password and options.
+        let mut place = url.clone();
+        let _none = place.set_username("");
+        let _none = place.set_password(None);
+        place.set_query(None);
+        let mut config = config(url);
+        config.max_size = std::thread::available_parallelism().map_or(4, |n| n.get().clamp(2, 16));
+        config.busy_timeout = BUSY_TIMEOUT;
+        let pool = dsql::Pool::open(config).context("the database did not open")?;
+        let db = Self { pool };
+        if db.migrate().await? {
+            tracing::info!(target: crate::events::APP_DB_CREATED, path = %place);
         }
-    }
-
-    dsql::pg! {
-        /// Opens the Postgres database `url`
-        /// (`postgres://user:password@host/database`). An empty one (no table
-        /// in its schema) first gets the schema and its starting rows
-        /// ([`Db::migrate`]), logged `app.db.created`.
-        ///
-        /// # Errors
-        ///
-        /// When `url` is not a Postgres URL, the pool does not open or the
-        /// schema does not apply.
-        pub(crate) async fn open(url: &str) -> error::Result<Self> {
-            error::ensure!(
-                url.starts_with("postgres://") || url.starts_with("postgresql://"),
-                InvalidArgument,
-                "the database must be a postgres:// URL"
-            );
-            let mut config = dsql::Config::new(url);
-            config.max_size =
-                std::thread::available_parallelism().map_or(4, |n| n.get().clamp(2, 16));
-            let pool = dsql::Pool::open(config).context("postgres pool did not open")?;
-            let db = Self { pool };
-            if db.migrate().await? {
-                // Logged without its user, password and options.
-                let place = url.rsplit_once('@').map_or(url, |(_, place)| place);
-                let place = place.split_once('?').map_or(place, |(place, _)| place);
-                tracing::info!(target: crate::events::APP_DB_CREATED, path = place);
-            }
-            Ok(db)
-        }
+        Ok(db)
     }
 
     /// Creates the schema and its starting rows (`apps/server/init.lite.sql`
@@ -191,10 +156,6 @@ impl Db {
             // Of two servers started at once, one creates it.
             dsql::lock(tx, "schema", "create").await?;
             if !dsql::empty(tx).await? {
-                // Another application's tables: said here, not by the first query.
-                crate::models::user::db::any(tx)
-                    .await
-                    .context("the database holds tables, none of them hashinbox's")?;
                 return Ok(false);
             }
             dsql::batch(tx, SCHEMA).await?;
@@ -223,18 +184,6 @@ mod tests {
         sql_types::{BigInt, Bool, Integer, Text},
     };
     use dsql::prelude::RunQueryDsl as _;
-
-    #[tokio::test]
-    async fn a_database_of_other_tables_is_refused() {
-        let (db, directory) = crate::tests::support::db::fresh().await;
-        let mut conn = db.conn().await.unwrap();
-        dsql::batch(&mut conn, "ALTER TABLE \"user\" RENAME TO other")
-            .await
-            .unwrap();
-        let opened = super::Db::open(&crate::tests::support::db::url(&directory)).await;
-        let refused = opened.err().expect("no table of hashinbox's").message;
-        assert!(refused.contains("none of them hashinbox's"), "{refused}");
-    }
 
     /// `CONFLICTS` and `BLOCKS`, SQLite's Rust functions or the Postgres
     /// schema's, answer as the `tasks` rules they stand for.

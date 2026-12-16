@@ -164,7 +164,11 @@ dsql::pg! {
 async fn main() -> error::Result<()> {
     let path = std::env::temp_dir().join(format!("dsql-tour-{}.db", std::process::id()));
     #[allow(unused_mut, reason = "set only on SQLite")]
-    let mut config = dsql::Config::new(path.to_str().expect("a UTF-8 path"));
+    let mut config = dsql::Config::new(
+        format!("sqlite://{}", path.display())
+            .parse()
+            .expect("a URL"),
+    );
     dsql::sqlite! {
         // The application's own setup on each SQLite connection: a pragma
         // here; SQL functions written in Rust go the same way.

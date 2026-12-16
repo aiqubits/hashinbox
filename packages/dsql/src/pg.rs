@@ -12,7 +12,7 @@ use error::Wrap as _;
 use rustls_platform_verifier::BuilderVerifierExt as _;
 use tokio_postgres_rustls::MakeRustlsConnect;
 
-use crate::Config;
+use crate::{Config, Url};
 
 /// A connection of the backend built: Postgres, natively async.
 pub type Conn = diesel_async::AsyncPgConnection;
@@ -37,6 +37,16 @@ pub(crate) const EMPTY: &str = "NOT EXISTS (
             AND pg_depend.deptype = 'e'
       )
 )";
+
+/// `url` as Postgres' client reads it.
+pub(crate) fn address(url: &Url) -> error::Result<String> {
+    error::ensure!(
+        matches!(url.scheme(), "postgres" | "postgresql"),
+        InvalidArgument,
+        "a Postgres database is postgres://user:password@host/database"
+    );
+    Ok(url.as_str().to_owned())
+}
 
 /// How the pool of `config` opens a connection.
 pub(crate) fn setup(config: &Config) -> error::Result<SetupCallback<Conn>> {

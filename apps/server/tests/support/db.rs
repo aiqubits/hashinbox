@@ -16,9 +16,9 @@ dsql::sqlite! {
     }
 
     /// The URL of `directory`'s database: its file.
-    pub(crate) fn url(directory: &tempfile::TempDir) -> String {
-        let file = directory.path().join("test.db");
-        file.to_str().expect("a UTF-8 path").to_owned()
+    pub(crate) fn url(directory: &tempfile::TempDir) -> dsql::Url {
+        let url = format!("sqlite://{}/test.db", directory.path().display());
+        url.parse().expect("a URL")
     }
 }
 
@@ -59,9 +59,10 @@ dsql::pg! {
     }
 
     /// The test database.
-    fn database() -> String {
-        std::env::var("HASHINBOX_TEST_DATABASE_URL")
-            .expect("HASHINBOX_TEST_DATABASE_URL names a disposable Postgres database")
+    fn database() -> dsql::Url {
+        let url = std::env::var("HASHINBOX_TEST_DATABASE_URL")
+            .expect("HASHINBOX_TEST_DATABASE_URL names a disposable Postgres database");
+        url.parse().expect("a URL")
     }
 
     /// The schema of `directory`'s database: the directory's name.
@@ -86,18 +87,19 @@ dsql::pg! {
 
     /// The URL of `directory`'s database: the test database, through its
     /// schema.
-    pub(crate) fn url(directory: &tempfile::TempDir) -> String {
-        let database = database();
-        let join = if database.contains('?') { '&' } else { '?' };
-        let schema = schema(directory);
-        format!("{database}{join}options=-c%20search_path%3D%22{schema}%22")
+    pub(crate) fn url(directory: &tempfile::TempDir) -> dsql::Url {
+        let mut url = database();
+        let options = format!("options=-c%20search_path%3D%22{}%22", schema(directory));
+        let query = url.query().map(|query| format!("{query}&{options}"));
+        url.set_query(Some(&query.unwrap_or(options)));
+        url
     }
 }
 
 /// A new database with the schema applied, and its directory.
 pub(crate) async fn fresh() -> (Db, tempfile::TempDir) {
     let directory = directory().await;
-    let db = Db::open(&url(&directory))
+    let db = Db::open(url(&directory))
         .await
         .expect("the database is created");
     (db, directory)

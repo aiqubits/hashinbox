@@ -64,6 +64,9 @@ pub use sqlite::{OnConnect, Raw};
 pub use tx::{begin, in_transaction, lock, read};
 pub use types::{Json, int, uint, write_text};
 
+/// What [`Config::url`] is.
+pub use url::Url;
+
 /// Diesel, for the paths [`text!`] expands to.
 pub use diesel;
 /// diesel-async, for what [`prelude`] does not bring.

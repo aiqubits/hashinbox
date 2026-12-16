@@ -990,7 +990,7 @@ async fn balance_reads_live_blocks_only() {
 
 /// A connection to the test database, set up as the server's.
 pub(super) async fn conn(directory: &tempfile::TempDir) -> dsql::Pooled {
-    let db = Db::open(&super::support::db::url(directory)).await.unwrap();
+    let db = Db::open(super::support::db::url(directory)).await.unwrap();
     db.conn().await.unwrap()
 }
 

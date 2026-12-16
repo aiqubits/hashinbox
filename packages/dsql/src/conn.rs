@@ -8,7 +8,7 @@ use diesel_async::pooled_connection::{
     AsyncDieselConnectionManager, ManagerConfig, RecyclingMethod, deadpool,
 };
 
-use crate::{Conn, driver};
+use crate::{Conn, Url, driver};
 
 /// The backend built, for `ToSql`/`FromSql` written once.
 pub type Backend = <Conn as diesel_async::AsyncConnectionCore>::Backend;
@@ -22,9 +22,11 @@ pub type Pooled = deadpool::Object<Conn>;
 
 /// How [`Pool::open`] opens the database.
 pub struct Config {
-    /// The database: a SQLite file path, or a Postgres URL; its `sslmode`
+    /// The database. SQLite: `sqlite://folder/file.db` against the working
+    /// directory, `sqlite:///folder/file.db` (or `file:///`) from the root.
+    /// Postgres: `postgres://user:password@host/database`; its `sslmode`
     /// (`disable`, `prefer`, `require`) decides TLS.
-    pub url: String,
+    pub url: Url,
     /// Connections open at most.
     pub max_size: usize,
     /// How long [`Pool::conn`] waits for a free connection before it
@@ -44,9 +46,9 @@ impl Config {
     /// `url`, at most 4 connections, waited for 5 s; a lock is waited for
     /// 5 s; SQLite runs nothing of the application's own on connect.
     #[must_use]
-    pub fn new(url: impl Into<String>) -> Self {
+    pub fn new(url: Url) -> Self {
         Self {
-            url: url.into(),
+            url,
             max_size: 4,
             wait_timeout: Duration::from_secs(5),
             busy_timeout: Duration::from_secs(5),
@@ -63,7 +65,8 @@ impl Config {
 pub struct Pool(deadpool::Pool<Conn>, Duration);
 
 impl Pool {
-    /// The pool of `config`; opens no connection yet. Each SQLite connection
+    /// The pool of `config`; opens no connection yet, but creates a SQLite
+    /// file's folder. Each SQLite connection
     /// runs `busy_timeout`, `journal_mode = WAL` and `foreign_keys = ON`,
     /// has `SUM_DECIMAL` (feature `decimal`), then runs
     /// [`Config::on_connect`]. Each Postgres connection uses TLS when the
@@ -72,13 +75,16 @@ impl Pool {
     ///
     /// # Errors
     ///
-    /// Internal when the pool, or Postgres' TLS, cannot be built.
+    /// Invalid for a URL of another database; unavailable when SQLite's
+    /// folder is not created; internal when the pool, or Postgres' TLS,
+    /// cannot be built.
     pub fn open(config: Config) -> error::Result<Self> {
         let mut manager = ManagerConfig::<Conn>::default();
         // A lent connection is not pinged first: a broken one fails its query.
         manager.recycling_method = RecyclingMethod::Fast;
         manager.custom_setup = driver::setup(&config)?;
-        let manager = AsyncDieselConnectionManager::new_with_config(config.url, manager);
+        let address = driver::address(&config.url)?;
+        let manager = AsyncDieselConnectionManager::new_with_config(address, manager);
         let pool = deadpool::Pool::builder(manager)
             .max_size(config.max_size)
             .wait_timeout(Some(config.wait_timeout))

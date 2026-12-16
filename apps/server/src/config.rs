@@ -51,19 +51,35 @@ pub(crate) enum Command {
 /// The database.
 #[derive(clap::Args)]
 pub(crate) struct Storage {
-    /// The database of this build: a SQLite file (a path, a relative one
-    /// against the working directory, or a `file:` URL), or a Postgres URL
-    /// (`postgres://user:password@host/database`).
+    /// The URL of this build's database. SQLite: `sqlite://folder/file.db`
+    /// against the working directory, `sqlite:///folder/file.db` from the
+    /// root. Postgres: `postgres://user:password@host/database`.
     #[arg(
         long,
         env = "HASHINBOX_DB",
         hide_env_values = true,
-        default_value = dsql::choose!(
-            [sqlite] => ".data/hashinbox.db",
-            [pg] => "postgres://localhost/hashinbox",
-        )
+        default_value = DB
     )]
-    pub(crate) db: String,
+    db: String,
+}
+
+/// The database when none is given.
+const DB: &str = dsql::choose!(
+    [sqlite] => "sqlite://.data/hashinbox.db",
+    [pg] => "postgres://localhost/hashinbox",
+);
+
+impl Storage {
+    /// The database's URL.
+    ///
+    /// # Errors
+    ///
+    /// When it is none; said without its text, which may hold a password.
+    pub(crate) fn url(&self) -> error::Result<dsql::Url> {
+        (self.db.parse::<dsql::Url>())
+            .wrap(Kind::InvalidArgument)
+            .with_context(|| format!("--db (HASHINBOX_DB) must be a URL, as {DB}"))
+    }
 }
 
 /// `serve`'s flags.

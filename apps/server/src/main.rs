@@ -45,7 +45,7 @@ async fn main() -> Result<(), AnyError> {
         None => error::bail!("usage: hashinbox serve | migration | --openapi (see --help)"),
 
         Some(Command::Migration(storage)) => {
-            db::Db::open(&storage.db)
+            db::Db::open(storage.url()?)
                 .with_subscriber(config::stdout())
                 .await?;
             return Ok(());
@@ -60,7 +60,7 @@ async fn main() -> Result<(), AnyError> {
     // The one subscriber: stdout, and the `log` table and its live feed.
     // The database, its schema created when empty; logged on stdout alone,
     // as its `log` table may not exist yet.
-    let db = db::Db::open(&config.storage.db)
+    let db = db::Db::open(config.storage.url()?)
         .with_subscriber(config.stdout_subscriber()?)
         .await?;
     let logs = usecase::logs::feed();

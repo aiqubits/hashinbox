@@ -76,7 +76,8 @@ docker run -p 8080:8080 --entrypoint hashinbox \
 
 Each flag of `serve` has an env fallback:
 
-- `--db` (`HASHINBOX_DB`): the SQLite file, default `.data/hashinbox.db`; image: `/data/hashinbox.db`.
+- `--db` (`HASHINBOX_DB`): the database's URL, default `sqlite://.data/hashinbox.db` (a file in the
+  working directory's `.data`); image: `sqlite:///data/hashinbox.db` (three slashes: from the root).
   A Postgres build (`--no-default-features --features pg`) takes a `postgres://` URL; with
   `?sslmode=require` it connects only over TLS, the server's certificate checked against the
   system's roots. For a server whose certificate comes from a private CA (`UnknownIssuer`), set both

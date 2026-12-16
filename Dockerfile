@@ -45,7 +45,7 @@ COPY --from=build /usr/local/bin/hashinbox /usr/local/bin/hashinbox-lite /usr/lo
 USER hashinbox
 WORKDIR /data
 VOLUME /data
-ENV HASHINBOX_DB=/data/hashinbox.db HASHINBOX_BIND=0.0.0.0:8080
+ENV HASHINBOX_DB=sqlite:///data/hashinbox.db HASHINBOX_BIND=0.0.0.0:8080
 EXPOSE 8080
 # The server shuts down gracefully on Ctrl-C (SIGINT), not SIGTERM.
 STOPSIGNAL SIGINT

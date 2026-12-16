@@ -79,10 +79,11 @@ async fn database(size: usize, test: impl AsyncFnOnce(&Database) -> QueryResult<
         .tempdir()
         .expect("private test directory");
     #[cfg(feature = "sqlite")]
-    let url = directory.path().join("test.db").display().to_string();
+    let url = format!("sqlite://{}/test.db", directory.path().display());
     #[cfg(feature = "pg")]
     let url = std::env::var("DSQL_TEST_DATABASE_URL")
         .expect("set DSQL_TEST_DATABASE_URL to a disposable PostgreSQL test database");
+    let url: dsql::Url = url.parse().expect("a URL");
 
     #[cfg(feature = "pg")]
     let schema = directory
@@ -93,7 +94,7 @@ async fn database(size: usize, test: impl AsyncFnOnce(&Database) -> QueryResult<
         .expect("ASCII test directory")
         .to_owned();
     #[cfg(feature = "pg")]
-    let admin_pool = Pool::open(Config::new(&url)).expect("admin pool");
+    let admin_pool = Pool::open(Config::new(url.clone())).expect("admin pool");
     #[cfg(feature = "pg")]
     let mut admin = admin_pool.conn().await.expect("admin connection");
     let mut config = Config::new(url);
