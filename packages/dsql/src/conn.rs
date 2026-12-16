@@ -1,7 +1,5 @@
 //! The backend's connection and the pool lending it.
 
-#[cfg(feature = "sqlite")]
-use std::sync::Arc;
 use std::time::Duration;
 
 use error::Wrap as _;
@@ -10,27 +8,10 @@ use diesel_async::pooled_connection::{
     AsyncDieselConnectionManager, ManagerConfig, RecyclingMethod, deadpool,
 };
 
-/// A connection of the backend built: SQLite behind diesel-async's
-/// blocking wrapper (each query on Tokio's blocking pool).
-#[cfg(feature = "sqlite")]
-pub type Conn =
-    diesel_async::sync_connection_wrapper::SyncConnectionWrapper<diesel::SqliteConnection>;
-
-/// A connection of the backend built: Postgres, natively async.
-#[cfg(feature = "pg")]
-pub type Conn = diesel_async::AsyncPgConnection;
+use crate::{Conn, driver};
 
 /// The backend built, for `ToSql`/`FromSql` written once.
 pub type Backend = <Conn as diesel_async::AsyncConnectionCore>::Backend;
-
-/// SQLite's own synchronous connection, as [`OnConnect`] sees it.
-#[cfg(feature = "sqlite")]
-pub type Raw = diesel::SqliteConnection;
-
-/// Runs on each new SQLite connection before it is lent: SQL functions
-/// written in Rust, pragmas of the application's own.
-#[cfg(feature = "sqlite")]
-pub type OnConnect = Arc<dyn Fn(&mut Raw) -> diesel::QueryResult<()> + Send + Sync>;
 
 /// A lent connection; `&mut pooled` is a `&mut Conn`. Dropped, it goes back
 /// to the pool. Recycling discards connections with an open Diesel-managed
@@ -56,7 +37,7 @@ pub struct Config {
     pub busy_timeout: Duration,
     /// SQLite: run on each new connection, after the built-in pragmas.
     #[cfg(feature = "sqlite")]
-    pub on_connect: Option<OnConnect>,
+    pub on_connect: Option<crate::OnConnect>,
 }
 
 impl Config {
@@ -97,18 +78,7 @@ impl Pool {
         let mut manager = ManagerConfig::<Conn>::default();
         // A lent connection is not pinged first: a broken one fails its query.
         manager.recycling_method = RecyclingMethod::Fast;
-        #[cfg(feature = "sqlite")]
-        {
-            let (busy, hook) = (config.busy_timeout, config.on_connect.clone());
-            manager.custom_setup =
-                Box::new(move |url| Box::pin(sqlite::connect(url.to_owned(), busy, hook.clone())));
-        }
-        #[cfg(feature = "pg")]
-        {
-            let tls = pg::tls().wrap(error::Kind::Internal)?;
-            manager.custom_setup =
-                Box::new(move |url| Box::pin(pg::connect(url.to_owned(), tls.clone())));
-        }
+        manager.custom_setup = driver::setup(&config)?;
         let manager = AsyncDieselConnectionManager::new_with_config(config.url, manager);
         let pool = deadpool::Pool::builder(manager)
             .max_size(config.max_size)
@@ -160,78 +130,4 @@ where
 {
     let mut conn = pool.as_ref().conn().await?;
     work(&mut conn).await.map_err(Into::into)
-}
-
-#[cfg(feature = "sqlite")]
-mod sqlite {
-    use std::time::Duration;
-
-    use diesel::{
-        Connection as _, ConnectionError, ConnectionResult, connection::SimpleConnection as _,
-    };
-
-    use super::{Conn, OnConnect, Raw};
-
-    /// A SQLite connection to `url`, set up, on the blocking pool.
-    pub(super) async fn connect(
-        url: String,
-        busy: Duration,
-        hook: Option<OnConnect>,
-    ) -> ConnectionResult<Conn> {
-        let opened = tokio::task::spawn_blocking(move || {
-            let mut raw = Raw::establish(&url)?;
-            let pragmas = format!(
-                "PRAGMA busy_timeout = {}; PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;",
-                busy.as_millis()
-            );
-            raw.batch_execute(&pragmas)
-                .map_err(ConnectionError::CouldntSetupConfiguration)?;
-            #[cfg(feature = "decimal")]
-            crate::decimal::register(&mut raw)
-                .map_err(ConnectionError::CouldntSetupConfiguration)?;
-            if let Some(hook) = hook {
-                hook(&mut raw).map_err(ConnectionError::CouldntSetupConfiguration)?;
-            }
-            Ok(Conn::new(raw))
-        });
-        opened
-            .await
-            .map_err(|error| ConnectionError::BadConnection(error.to_string()))?
-    }
-}
-
-#[cfg(feature = "pg")]
-mod pg {
-    use diesel::{ConnectionError, ConnectionResult};
-    use rustls_platform_verifier::BuilderVerifierExt as _;
-    use tokio_postgres_rustls::MakeRustlsConnect;
-
-    use super::Conn;
-
-    /// TLS for every connection of a pool: rustls, trusting the system's
-    /// roots.
-    pub(super) fn tls() -> Result<MakeRustlsConnect, rustls::Error> {
-        let provider = rustls::crypto::ring::default_provider();
-        let config = rustls::ClientConfig::builder_with_provider(provider.into())
-            .with_safe_default_protocol_versions()?
-            .with_platform_verifier()
-            .with_no_client_auth();
-        Ok(MakeRustlsConnect::new(config))
-    }
-
-    /// A Postgres connection to `url`, over `tls` as the URL's `sslmode`
-    /// asks: `disable` never, `prefer` (the default) when the server offers
-    /// it, `require` always. A certificate that does not verify fails the
-    /// connection; it is never retried without TLS.
-    pub(super) async fn connect(url: String, tls: MakeRustlsConnect) -> ConnectionResult<Conn> {
-        let refused = |error: tokio_postgres::Error| {
-            // The cause says which: the certificate, the password, the host.
-            let cause = std::error::Error::source(&error);
-            let cause = cause.map(|cause| format!(": {cause}")).unwrap_or_default();
-            ConnectionError::BadConnection(format!("{error}{cause}"))
-        };
-        let config: tokio_postgres::Config = url.parse().map_err(refused)?;
-        let (client, connection) = config.connect(tls).await.map_err(refused)?;
-        Conn::try_from_client_and_connection(client, connection).await
-    }
 }

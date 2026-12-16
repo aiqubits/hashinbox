@@ -35,19 +35,30 @@ mod conn;
 mod decimal;
 mod insert;
 mod page;
+#[cfg(feature = "pg")]
+mod pg;
+#[cfg(feature = "sqlite")]
+mod sqlite;
 mod tx;
 mod types;
 
-pub use backend::{batch, empty, sql_query};
-pub use conn::{Backend, Config, Conn, Pool, Pooled, with_conn};
+/// The backend built: `pg.rs` and `sqlite.rs` have the same names.
+#[cfg(feature = "pg")]
+use pg as driver;
 #[cfg(feature = "sqlite")]
-pub use conn::{OnConnect, Raw};
+use sqlite as driver;
+
+pub use backend::{batch, empty, sql_query};
+pub use conn::{Backend, Config, Pool, Pooled, with_conn};
 #[cfg(feature = "decimal")]
 pub use decimal::{PG_SUM_DECIMAL, sql_types, sum_decimal};
+pub use driver::Conn;
 pub use insert::InsertAll;
 pub use page::{
     After, Before, Cursor, DEFAULT_LIMIT, Keyed, MAX_LIMIT, Page, PageError, Paged, after, before,
 };
+#[cfg(feature = "sqlite")]
+pub use sqlite::{OnConnect, Raw};
 pub use tx::{begin, in_transaction, read};
 pub use types::{Json, int, uint, write_text};
 

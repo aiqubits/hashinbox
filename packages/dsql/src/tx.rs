@@ -4,31 +4,10 @@
 use diesel::QueryResult;
 use diesel_async::{AsyncConnection, TransactionManager};
 
-use crate::Conn;
+use crate::{Conn, driver};
 
 /// The connection's own transaction manager.
 type Manager = <Conn as AsyncConnection>::TransactionManager;
-
-/// How a write starts: SQLite takes the write lock at once, so a write
-/// never fails to upgrade a read lock midway; Postgres uses read committed,
-/// and takes its write lock next ([`WRITER`]).
-#[cfg(feature = "sqlite")]
-const WRITE: &str = "BEGIN IMMEDIATE";
-#[cfg(feature = "pg")]
-const WRITE: &str = "BEGIN ISOLATION LEVEL READ COMMITTED";
-
-/// Postgres: the schema's one write lock, held until the transaction ends
-/// and waited for at most 5 s. Under it each statement (read committed)
-/// sees every write before it, committed.
-#[cfg(feature = "pg")]
-const WRITER: &str = "SET LOCAL lock_timeout = '5s'; \
-    SELECT pg_advisory_xact_lock(1685287276, hashtext(current_schema()::text))";
-
-/// How a read starts: one snapshot. Postgres refuses a write in it.
-#[cfg(feature = "sqlite")]
-const READ: &str = "BEGIN";
-#[cfg(feature = "pg")]
-const READ: &str = "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY";
 
 /// Runs `work` in one write transaction on `conn`: `Ok` commits, `Err`
 /// rolls back. When `conn` is already in a transaction, `work` runs in it:
@@ -61,24 +40,11 @@ where
     if in_transaction(conn)? {
         return work(conn).await;
     }
-    run(conn, WRITE, async |conn: &mut Conn| {
-        lock(conn).await?;
+    run(conn, driver::WRITE, async |conn: &mut Conn| {
+        driver::lock(conn).await?;
         work(conn).await
     })
     .await
-}
-
-/// Takes the write lock: `BEGIN IMMEDIATE` did.
-#[cfg(feature = "sqlite")]
-async fn lock(_conn: &mut Conn) -> QueryResult<()> {
-    Ok(())
-}
-
-/// Takes the write lock ([`WRITER`]), once `BEGIN` is done: when it fails,
-/// the transaction is rolled back.
-#[cfg(feature = "pg")]
-async fn lock(conn: &mut Conn) -> QueryResult<()> {
-    diesel_async::SimpleAsyncConnection::batch_execute(conn, WRITER).await
 }
 
 /// Runs `work` in one read transaction (one snapshot) on `conn`, or reuses the
@@ -97,7 +63,7 @@ pub async fn read<T, E>(
 where
     E: From<diesel::result::Error>,
 {
-    run(conn, READ, work).await
+    run(conn, driver::READ, work).await
 }
 
 /// Whether `conn` is in a transaction.
@@ -108,21 +74,6 @@ where
 pub fn in_transaction(conn: &mut Conn) -> QueryResult<bool> {
     let status = Manager::transaction_manager_status_mut(conn);
     Ok(status.transaction_depth()?.is_some())
-}
-
-/// Starts a transaction on `conn` with `sql`, on SQLite's blocking pool.
-#[cfg(feature = "sqlite")]
-async fn start(conn: &mut Conn, sql: &'static str) -> QueryResult<()> {
-    conn.spawn_blocking(move |raw| {
-        diesel::connection::AnsiTransactionManager::begin_transaction_sql(raw, sql)
-    })
-    .await
-}
-
-/// Starts a transaction on `conn` with `sql`.
-#[cfg(feature = "pg")]
-async fn start(conn: &mut Conn, sql: &'static str) -> QueryResult<()> {
-    diesel_async::AnsiTransactionManager::begin_transaction_sql(conn, sql).await
 }
 
 async fn run<T, E>(
@@ -136,7 +87,7 @@ where
     if in_transaction(conn)? {
         return work(conn).await;
     }
-    start(conn, sql).await?;
+    driver::start(conn, sql).await?;
     let done = work(conn).await;
     let ended = match &done {
         Ok(_) => Manager::commit_transaction(conn).await,
