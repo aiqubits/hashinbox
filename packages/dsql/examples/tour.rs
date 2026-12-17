@@ -164,7 +164,11 @@ dsql::pg! {
 async fn main() -> error::Result<()> {
     let path = std::env::temp_dir().join(format!("dsql-tour-{}.db", std::process::id()));
     #[allow(unused_mut, reason = "set only on SQLite")]
-    let mut config = dsql::Config::new(path.to_str().expect("a UTF-8 path"));
+    let mut config = dsql::Config::new(
+        format!("sqlite://{}", path.display())
+            .parse()
+            .expect("a URL"),
+    );
     dsql::sqlite! {
         // The application's own setup on each SQLite connection: a pragma
         // here; SQL functions written in Rust go the same way.
@@ -177,9 +181,14 @@ async fn main() -> error::Result<()> {
 
     // A schema per backend: amounts are TEXT on SQLite, NUMERIC on Postgres
     // (whose schema also runs `dsql::PG_SUM_DECIMAL`).
-    let schema = "CREATE TABLE note (id TEXT PRIMARY KEY, body TEXT NOT NULL, tags TEXT NOT NULL, at BIGINT NOT NULL, price TEXT)";
-    let pg_schema = "CREATE TABLE note (id TEXT PRIMARY KEY, body TEXT NOT NULL, tags TEXT NOT NULL, at BIGINT NOT NULL, price NUMERIC)";
-    dsql::batch(&mut conn, dsql::choose(schema, pg_schema)).await?;
+    dsql::batch(
+        &mut conn,
+        dsql::choose!(
+            [sqlite] => "CREATE TABLE note (id TEXT PRIMARY KEY, body TEXT NOT NULL, tags TEXT NOT NULL, at BIGINT NOT NULL, price TEXT)",
+            [pg] => "CREATE TABLE note (id TEXT PRIMARY KEY, body TEXT NOT NULL, tags TEXT NOT NULL, at BIGINT NOT NULL, price NUMERIC)",
+        ),
+    )
+    .await?;
 
     // 1. Standalone: `insert` opens its own transaction.
     insert(

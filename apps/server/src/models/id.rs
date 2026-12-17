@@ -1,4 +1,4 @@
-//! [`Id`]: a row id, its parts joined with dots (see `init.sql`). Each model
+//! [`Id`]: a row id, its parts joined with dots (see `init.*.sql`). Each model
 //! whose id has parts builds it from its own typed id (`WalletId`, …), which
 //! checks the parts once and keeps the text; the model's `db` functions take
 //! any `AsRef<str>`, so a typed id, an `Id` or stored text all fit.
@@ -48,20 +48,18 @@ macro_rules! typed_id {
             }
         }
 
-        impl diesel::serialize::ToSql<diesel::sql_types::Text, diesel::sqlite::Sqlite> for $id {
+        impl diesel::serialize::ToSql<diesel::sql_types::Text, dsql::Backend> for $id {
             fn to_sql<'b>(
                 &'b self,
-                out: &mut diesel::serialize::Output<'b, '_, diesel::sqlite::Sqlite>,
+                out: &mut diesel::serialize::Output<'b, '_, dsql::Backend>,
             ) -> diesel::serialize::Result {
                 diesel::serialize::ToSql::<diesel::sql_types::Text, _>::to_sql(&*self.id, out)
             }
         }
 
-        impl diesel::deserialize::FromSql<diesel::sql_types::Text, diesel::sqlite::Sqlite>
-            for $id
-        {
+        impl diesel::deserialize::FromSql<diesel::sql_types::Text, dsql::Backend> for $id {
             fn from_sql(
-                value: diesel::sqlite::SqliteValue<'_, '_, '_>,
+                value: <dsql::Backend as diesel::backend::Backend>::RawValue<'_>,
             ) -> diesel::deserialize::Result<Self> {
                 let text: String =
                     diesel::deserialize::FromSql::<diesel::sql_types::Text, _>::from_sql(value)?;

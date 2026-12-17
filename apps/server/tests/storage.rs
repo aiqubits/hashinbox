@@ -42,8 +42,8 @@ async fn balance(db: &Db, address: &Address, asset: &Asset) -> error::Result<Dec
         crate::models::leg::db::find_page(c, &id, page).await
     })
     .await?;
-    match last.first().and_then(|row| row.leg.total.as_deref()) {
-        Some(total) => Ok(total.parse()?),
+    match last.first().and_then(|row| row.leg.total.clone()) {
+        Some(total) => Ok(total),
         None => Ok(Decimal::zero()),
     }
 }
@@ -102,7 +102,7 @@ async fn history(directory: &tempfile::TempDir, address: &Address) -> Vec<String
         #[diesel(sql_type = Text)]
         txid: String,
     }
-    diesel::sql_query(
+    dsql::sql_query(
         r#"SELECT t.txid FROM "transaction" t LEFT JOIN block b ON b.id = t.block
         WHERE EXISTS (SELECT 1 FROM leg l WHERE l."transaction" = t.id AND l.address = ?)
         ORDER BY t.block IS NULL, b.position, t."order", t.id"#,
@@ -581,7 +581,7 @@ async fn network_state_of_a_network_with_no_index_and_no_node() {
     let (_, db, directory) = seeded().await;
     diesel::sql_query(
         "INSERT INTO network (chain, network, testnet, enabled, block_time_ms, confirmations)
-         VALUES ('bare', 'net', 1, 1, 1000, 1)",
+         VALUES ('bare', 'net', TRUE, TRUE, 1000, 1)",
     )
     .execute(&mut conn(&directory).await)
     .await
@@ -606,13 +606,13 @@ pub(super) async fn rows(
     use diesel::sql_types::Text;
     use dsql::prelude::RunQueryDsl as _;
     let mut connection = conn(directory).await;
-    let blocks = diesel::sql_query(r#"SELECT block FROM "transaction" WHERE txid = ?"#)
+    let blocks = dsql::sql_query(r#"SELECT block FROM "transaction" WHERE txid = ?"#)
         .bind::<Text, _>(txid)
         .load::<Row>(&mut connection)
         .await
         .unwrap();
     let legs =
-        diesel::sql_query(r#"SELECT block FROM leg WHERE "transaction" = ? ORDER BY leg_index"#)
+        dsql::sql_query(r#"SELECT block FROM leg WHERE "transaction" = ? ORDER BY leg_index"#)
             .bind::<Text, _>(format!("bitcoin.regtest.{txid}"))
             .load::<Row>(&mut connection)
             .await
@@ -988,10 +988,9 @@ async fn balance_reads_live_blocks_only() {
     );
 }
 
-/// A connection to the test file, set up as the server's.
+/// A connection to the test database, set up as the server's.
 pub(super) async fn conn(directory: &tempfile::TempDir) -> dsql::Pooled {
-    let path = directory.path().join(super::support::db::FILE);
-    let db = Db::open_or_create(&path).await.unwrap();
+    let db = Db::open(super::support::db::url(directory)).await.unwrap();
     db.conn().await.unwrap()
 }
 
@@ -1007,13 +1006,19 @@ async fn the_database_refuses_a_parent_that_is_not_stored() {
     let orphan = "INSERT INTO block (id, chain, network, position, height, hash, parent, \
                   parent_position, parent_hash) VALUES ('bitcoin.regtest.0109', 'bitcoin', \
                   'regtest', 1, 1, x'0109', 'bitcoin.regtest.0009', 0, x'0009');";
-    let error = connection.batch_execute(orphan).await.unwrap_err();
-    assert!(error.to_string().contains("FOREIGN KEY"), "{error}");
+    let orphan = super::support::db::blobs(orphan);
+    let error = connection.batch_execute(&orphan).await.unwrap_err();
+    let refused = diesel::result::DatabaseErrorKind::ForeignKeyViolation;
+    assert!(
+        matches!(&error, diesel::result::Error::DatabaseError(kind, _) if *kind == refused),
+        "{error}"
+    );
     // The same block naming its stored parent is kept.
     let linked = "INSERT INTO block (id, chain, network, position, height, hash, parent, \
                   parent_position, parent_hash) VALUES ('bitcoin.regtest.0109', 'bitcoin', \
                   'regtest', 1, 1, x'0109', 'bitcoin.regtest.0000', 0, x'0000');";
-    connection.batch_execute(linked).await.unwrap();
+    let linked = super::support::db::blobs(linked);
+    connection.batch_execute(&linked).await.unwrap();
 }
 
 #[tokio::test]
@@ -1161,8 +1166,10 @@ async fn totals_hold(db: &Db, directory: &tempfile::TempDir, names: &[&str], tip
         total_sent: String,
     }
     let rows: Vec<Mined> = diesel::sql_query(
-        r#"SELECT l.address, l.wallet_index_id, l.position, l.kind, l.amount, l.total,
-        l.total_received, l.total_sent FROM leg l
+        r#"SELECT l.address, l.wallet_index_id, l.position, l.kind,
+        CAST(l.amount AS TEXT) AS amount, CAST(l.total AS TEXT) AS total,
+        CAST(l.total_received AS TEXT) AS total_received,
+        CAST(l.total_sent AS TEXT) AS total_sent FROM leg l
         JOIN block b ON b.id = l.block LEFT JOIN "transaction" t ON t.id = l."transaction"
         WHERE l.asset = 'native'
         ORDER BY l.wallet_index_id, b.position, l."transaction" IS NULL, t."order", l.leg_index"#,
@@ -1217,7 +1224,8 @@ async fn totals_hold(db: &Db, directory: &tempfile::TempDir, names: &[&str], tip
     let at = |name: &str, through: i64| totals(name, through)[0].clone();
     // What each address's pending outgoing legs take.
     let pending: Vec<Mined> = diesel::sql_query(
-        "SELECT l.address, l.wallet_index_id, 0 AS position, l.kind, l.amount, '0' AS total,
+        "SELECT l.address, l.wallet_index_id, CAST(0 AS BIGINT) AS position, l.kind,
+        CAST(l.amount AS TEXT) AS amount, '0' AS total,
         '0' AS total_received, '0' AS total_sent FROM leg l
         WHERE l.position IS NULL AND l.asset = 'native'",
     )
@@ -1268,7 +1276,7 @@ async fn totals_hold(db: &Db, directory: &tempfile::TempDir, names: &[&str], tip
             let network = super::support::scripted::network();
             // Set as read at `through`, not stepped: a step never moves
             // the confirmed position back.
-            let set = diesel::sql_query(
+            let set = dsql::sql_query(
                 "INSERT INTO network_index (chain, network, tip, confirmed) VALUES (?, ?, ?, ?) \
                  ON CONFLICT (chain, network) DO UPDATE \
                  SET tip = excluded.tip, confirmed = excluded.confirmed",
@@ -1332,7 +1340,7 @@ async fn totals_hold(db: &Db, directory: &tempfile::TempDir, names: &[&str], tip
             let shown: Vec<Decimal> = legs
                 .iter()
                 .rev()
-                .filter_map(|row| row.leg.total.as_deref().map(parse))
+                .filter_map(|row| row.leg.total.clone())
                 .collect();
             let recomputed: Vec<Decimal> = steps
                 .iter()
@@ -1527,9 +1535,10 @@ async fn running_totals_match_the_amounts_through_reorgs_and_sends() {
         SELECT 'bitcoin.regtest.dup.0', block, "transaction", 9, kind, address, asset, amount,
           wallet_index_id, position, seq, total, total_received, total_sent
         FROM leg WHERE wallet_index_id = 'bitcoin.regtest.alice.native' LIMIT 1"#;
-    let taken =
-        dsql::prelude::RunQueryDsl::execute(diesel::sql_query(taken), &mut conn(&directory).await);
+    let mut writer = conn(&directory).await;
+    let taken = dsql::prelude::RunQueryDsl::execute(diesel::sql_query(taken), &mut writer);
     assert!(taken.await.is_err());
+    drop(writer);
     assert_eq!(
         balance(&db, &address(&network, "alice"), &native(&network))
             .await
@@ -1547,8 +1556,8 @@ async fn running_totals_match_the_amounts_through_reorgs_and_sends() {
         .unwrap();
     let leg = &last[0].leg;
     // In: 10 + 3 + 2 + 1; out: sends 4 + 2, fees 1 + 2.
-    let totals = (leg.total_received.as_deref(), leg.total_sent.as_deref());
-    assert_eq!(totals, (Some("16"), Some("9")));
+    let totals = (leg.total_received.clone(), leg.total_sent.clone());
+    assert_eq!(totals, (Some(Decimal::from(16)), Some(Decimal::from(9))));
 }
 
 /// A pending send of `amount` from alice to bob paying `fee`.
@@ -1695,8 +1704,8 @@ fn a_block_converts_with_its_transactions_legs_and_rewards() {
     );
     let reward = &model.rewards[0];
     assert_eq!(
-        (reward.id.as_str(), reward.kind, reward.amount.as_str()),
-        ("bitcoin.regtest.0200.reward.0", 5, "50")
+        (reward.id.as_str(), reward.kind, &reward.amount),
+        ("bitcoin.regtest.0200.reward.0", 5, &Decimal::from(50))
     );
     let every = b.legs.iter().chain(&model.rewards);
     for leg in every {
@@ -1704,7 +1713,7 @@ fn a_block_converts_with_its_transactions_legs_and_rewards() {
             (leg.block.as_ref(), leg.position),
             (Some(&model.id), Some(2))
         );
-        assert_eq!((leg.seq, leg.total.as_deref()), (None, None));
+        assert_eq!((leg.seq, leg.total.as_ref()), (None, None));
     }
 }
 
@@ -1842,8 +1851,8 @@ async fn blocks_and_transactions_read_with_their_children() {
     let kinds: Vec<_> = mined[1].legs.iter().map(|leg| leg.kind).collect();
     assert_eq!(kinds, [1, 4]);
     assert_eq!(
-        (legs[0].leg.kind, legs[0].leg.total.as_deref()),
-        (5, Some("53"))
+        (legs[0].leg.kind, legs[0].leg.total.clone()),
+        (5, Some(Decimal::from(53)))
     );
     let pending: Vec<_> = mempool.iter().map(|t| t.txid.as_str()).collect();
     assert_eq!(pending, ["p"]);
@@ -4065,4 +4074,144 @@ async fn a_kept_leg_and_each_settle_are_logged_at_their_levels() {
     );
     let gap = of("index.settle.adjusted").next_back().unwrap();
     assert_eq!(gap.wallet_id.as_deref(), Some("bitcoin.regtest.alice"));
+}
+
+/// How the database runs each read `read` makes: its plan, a line per step.
+async fn plans(db: &Db, read: impl AsyncFnOnce(&mut dsql::Conn)) -> Vec<String> {
+    use diesel::connection::InstrumentationEvent;
+    use dsql::prelude::AsyncConnection as _;
+
+    let mut conn = db.conn().await.unwrap();
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let record = {
+        let seen = seen.clone();
+        move |event: InstrumentationEvent<'_>| {
+            if let InstrumentationEvent::StartQuery { query, .. } = event {
+                seen.lock().unwrap().push(query.to_string());
+            }
+        }
+    };
+    conn.set_instrumentation(record);
+    read(&mut conn).await;
+    let statements = std::mem::take(&mut *seen.lock().unwrap());
+    let mut steps = Vec::new();
+    for statement in statements {
+        let sql = statement.split(" -- binds:").next().unwrap_or_default();
+        steps.extend(explain(&mut conn, sql).await);
+    }
+    steps
+}
+
+dsql::sqlite! {
+    /// SQLite's plan of `sql`.
+    async fn explain(conn: &mut dsql::Conn, sql: &str) -> Vec<String> {
+        use dsql::prelude::RunQueryDsl as _;
+        #[derive(diesel::QueryableByName)]
+        struct Step {
+            #[diesel(sql_type = diesel::sql_types::Text)]
+            detail: String,
+        }
+        let steps: Vec<Step> = diesel::sql_query(format!("EXPLAIN QUERY PLAN {sql}"))
+            .load(conn)
+            .await
+            .unwrap();
+        steps.into_iter().map(|step| step.detail).collect()
+    }
+}
+
+dsql::pg! {
+    /// Postgres' plan of `sql` for any parameters; a scan of a whole table
+    /// or a sort is in it only when no index serves.
+    async fn explain(conn: &mut dsql::Conn, sql: &str) -> Vec<String> {
+        use dsql::prelude::{RunQueryDsl as _, SimpleAsyncConnection as _};
+        #[derive(diesel::QueryableByName)]
+        struct Step {
+            #[diesel(sql_type = diesel::sql_types::Text, column_name = "QUERY PLAN")]
+            line: String,
+        }
+        let parameters = (1..).take_while(|n| sql.contains(&format!("${n}"))).count();
+        let nulls = match parameters {
+            0 => String::new(),
+            parameters => format!("({})", vec!["NULL"; parameters].join(", ")),
+        };
+        let prepare = format!(
+            "SET enable_seqscan = off; SET enable_sort = off; \
+             SET plan_cache_mode = force_generic_plan; PREPARE listed AS {sql}"
+        );
+        conn.batch_execute(&prepare).await.unwrap();
+        let steps: Vec<Step> = diesel::sql_query(format!("EXPLAIN (COSTS OFF) EXECUTE listed{nulls}"))
+            .load(conn)
+            .await
+            .unwrap();
+        conn.batch_execute("DEALLOCATE listed").await.unwrap();
+        steps.into_iter().map(|step| step.line).collect()
+    }
+}
+
+/// Paged lists an index serves, on every backend: for a page of blocks, of
+/// an index's legs, of a job's or a network's log, of a node's failures, of
+/// triggers or of users, the database neither scans a whole table nor
+/// sorts. Not here: the lists that sort on SQLite as well (transactions,
+/// jobs, a trigger's runs, a user's keys, the tags in use), and two an index
+/// does serve whose SQLite plan still says SCAN (wallets, the whole log).
+#[tokio::test]
+async fn paged_lists_are_served_by_an_index() {
+    use crate::models::{block, endpoint_failure, leg, log, trigger, user};
+    fn after<K>(key: K) -> Page<K> {
+        Page {
+            after: Some(key),
+            limit: 10,
+        }
+    }
+    let (_storage, db, _directory) = seeded().await;
+    let network = network();
+    let unserved = dsql::choose!(
+        [sqlite] => ["SCAN ", "TEMP B-TREE"],
+        [pg] => ["Seq Scan", "Sort"],
+    );
+    macro_rules! served {
+        ($list:literal, $read:expr) => {
+            let steps = plans(&db, $read).await;
+            let unserved = |step: &String| unserved.iter().any(|mark| step.contains(mark));
+            assert!(
+                !steps.is_empty() && !steps.iter().any(unserved),
+                "{}: {steps:#?}",
+                $list
+            );
+        };
+    }
+    served!("blocks", async |c| {
+        block::db::find_page(c, &network, after(5)).await.unwrap();
+    });
+    served!("an index's legs", async |c| {
+        let index = "bitcoin.regtest.alice.native";
+        leg::db::find_page(c, index, after((5, 2))).await.unwrap();
+    });
+    served!("a job's log", async |c| {
+        let filter = log::LogFilter {
+            job_id: Some(1),
+            ..Default::default()
+        };
+        log::db::find_page(c, &filter, after(9)).await.unwrap();
+    });
+    served!("a network's log", async |c| {
+        let filter = log::LogFilter {
+            network: Some(network.clone()),
+            ..Default::default()
+        };
+        log::db::find_page(c, &filter, after(9)).await.unwrap();
+    });
+    served!("a node's failures", async |c| {
+        endpoint_failure::db::find_page(c, 1, after(9))
+            .await
+            .unwrap();
+    });
+    served!("triggers", async |c| {
+        trigger::db::find_page(c, after("a".to_owned()))
+            .await
+            .unwrap();
+    });
+    served!("users", async |c| {
+        user::db::find_page(c, after("a".to_owned())).await.unwrap();
+    });
 }

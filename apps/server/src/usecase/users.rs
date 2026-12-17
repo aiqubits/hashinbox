@@ -152,19 +152,18 @@ pub(crate) async fn root_exists(conn: &mut Conn, root_exists: &AtomicBool) -> Re
 /// two-factor was started; the store.
 pub(crate) async fn use_code(conn: &mut Conn, user: &User, code: String) -> Result<User2fa, Error> {
     let (id, at) = (&user.id, now());
-    dsql::begin(conn, async |tx| {
-        let Some(row) = user_2fa::db::get(tx, id).await.optional()? else {
-            bail!(NotFound, "two-factor was not started");
-        };
-        let Some(step) = row.step_of(&code, at) else {
-            bail!(
-                Unauthenticated,
-                reason = reason::WRONG_CREDENTIALS,
-                "the code is wrong, or used already"
-            );
-        };
-        user_2fa::db::use_step(tx, id, step, at).await?;
-        Ok(row)
-    })
-    .await
+    let Some(row) = user_2fa::db::get(conn, id).await.optional()? else {
+        bail!(NotFound, "two-factor was not started");
+    };
+    let used = match row.step_of(&code, at) {
+        Some(step) => user_2fa::db::use_step(conn, &row, step, at).await?,
+        None => 0,
+    };
+    ensure!(
+        used > 0,
+        Unauthenticated,
+        reason = reason::WRONG_CREDENTIALS,
+        "the code is wrong, or used already"
+    );
+    Ok(row)
 }

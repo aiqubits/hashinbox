@@ -271,6 +271,8 @@ impl Fields {
     }
 
     fn keep(&mut self, field: &Field, value: String) {
+        // Postgres refuses a NUL in a text, and the whole batch with it.
+        let value = value.replace('\0', "");
         if field.name() == "message" {
             self.message = Some(value);
         } else {

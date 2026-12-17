@@ -1,6 +1,6 @@
 //! Triggers on a SQLite temp file: tags, selector resolution in
 //! `models::WalletIndex`, confirmed and pending balances, the store a round
-//! reads (`usecase::trigger::Sqlite`), `send` over it, the stored JSON and
+//! reads (`usecase::trigger::SqlStore`), `send` over it, the stored JSON and
 //! the rows. How a trigger evaluates is the `trigger` package's own tests.
 
 use error::ResultExt as _;
@@ -25,7 +25,7 @@ use crate::{
         wallet_index::WalletIndex,
     },
     usecase::{
-        trigger::Sqlite,
+        trigger::SqlStore,
         workers::{
             broadcast::SendIntent,
             trigger::actions::{SendInput, Transfer},
@@ -108,14 +108,15 @@ impl Store {
 
     /// Runs `sql` (statements) on the pooled connection.
     fn sql(&mut self, sql: &str) -> diesel::QueryResult<()> {
-        self.run(async |conn| conn.batch_execute(sql).await)
+        let sql = super::support::db::blobs(sql);
+        self.run(async |conn| conn.batch_execute(&sql).await)
     }
 }
 
 /// A migrated, seeded temp file and its [`Store`].
 fn seeded() -> (tempfile::TempDir, Store) {
     let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_time()
+        .enable_all()
         .build()
         .unwrap();
     let (_, db, directory) = runtime.block_on(super::support::db::seeded());
@@ -253,6 +254,7 @@ fn leaves_pick_exactly_their_fully_indexed_indexes() {
         )
         .is_empty()
     );
+    assert!(ids(&Selector::Ids(Vec::new()), &mut store).is_empty());
 }
 
 #[test]
@@ -580,7 +582,7 @@ fn triggers_and_their_runs_are_stored() {
         async |conn: &mut dsql::Conn| trigger::db::update_last_round(conn, "sweep", &last).await;
     assert_eq!(store.run(keep).unwrap(), 1);
     store
-        .sql(r#"UPDATE "trigger" SET enabled = 0 WHERE id = 'sweep'"#)
+        .sql(r#"UPDATE "trigger" SET enabled = FALSE WHERE id = 'sweep'"#)
         .unwrap();
     assert_eq!(store.run(keep).unwrap(), 0);
     assert_eq!(store.run(count).unwrap(), (1, 0), "kept, paused");
@@ -666,7 +668,7 @@ fn plan(store: &mut Store, send: &SendInput, this: &[&str]) -> error::Result<Pla
     let confirmed = int(TIP)?;
     let db = store.db.clone();
     let jobs = store.run(async |_| {
-        let mut store = Sqlite::new(db, network.clone(), confirmed);
+        let mut store = SqlStore::new(db, network.clone(), confirmed);
         let mut on = Context::new(&mut store, &fees, &assets, &network, 100_000, None);
         let kept = on.select(&kept).await?;
         Transfer.run(send, &mut on.with(kept)).await

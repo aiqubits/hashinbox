@@ -1,22 +1,34 @@
-//! What differs per backend, picked when building: a value ([`choose`]) or
-//! whole items ([`sqlite!`](crate::sqlite) and [`pg!`](crate::pg)).
+//! What differs per backend, picked when building: a value
+//! ([`choose!`](crate::choose)) or whole items
+//! ([`sqlite!`](crate::sqlite) and [`pg!`](crate::pg)).
 
 use diesel_async::SimpleAsyncConnection as _;
 
-use crate::Conn;
+use crate::{Conn, driver};
 
-/// The value of the backend built: SQL text that differs, such as
-/// `?1` against `$1`.
-#[cfg(feature = "sqlite")]
-pub fn choose<T>(sqlite: T, _pg: T) -> T {
-    sqlite
+/// The expression for the backend built, with explicit backend labels.
+/// Only the selected expression is evaluated.
+///
+/// ```
+/// let _sql = dsql::choose!(
+///     [sqlite] => "SELECT ?1",
+///     [pg] => "SELECT $1",
+/// );
+/// ```
+#[macro_export]
+macro_rules! choose {
+    ([sqlite] => $sqlite:expr, [pg] => $pg:expr $(,)?) => {{
+        $crate::sqlite! { let value = $sqlite; }
+        $crate::pg! { let value = $pg; }
+        value
+    }};
 }
 
-/// The value of the backend built: SQL text that differs, such as
-/// `?1` against `$1`.
-#[cfg(feature = "pg")]
-pub fn choose<T>(_sqlite: T, pg: T) -> T {
-    pg
+/// A raw query written once for every backend: its placeholders are `?`
+/// (bound in their order) or `?1`, `?2` (by number), as SQLite takes them;
+/// Postgres gets `$1`, `$2`. The text holds no other `?`.
+pub fn sql_query(sql: impl Into<String>) -> diesel::query_builder::SqlQuery {
+    diesel::sql_query(driver::placeholders(sql.into()))
 }
 
 /// Runs `sql`, statements separated by `;`, with no result: a schema.
@@ -26,6 +38,20 @@ pub fn choose<T>(_sqlite: T, pg: T) -> T {
 /// When a statement fails.
 pub async fn batch(conn: &mut Conn, sql: &str) -> diesel::QueryResult<()> {
     conn.batch_execute(sql).await
+}
+
+/// Whether the database holds no table or view yet (Postgres: its current
+/// schema, an extension's own aside): what a schema is installed into.
+///
+/// # Errors
+///
+/// When the catalog is not read.
+pub async fn empty(conn: &mut Conn) -> diesel::QueryResult<bool> {
+    use diesel_async::RunQueryDsl as _;
+
+    diesel::select(diesel::dsl::sql::<diesel::sql_types::Bool>(driver::EMPTY))
+        .get_result(conn)
+        .await
 }
 
 /// Its items or statements when built for SQLite, nothing otherwise: one of

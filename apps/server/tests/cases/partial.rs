@@ -13,10 +13,14 @@ pub(super) fn prepare<T: TestChain>(_chain: &T) {}
 pub(super) async fn case<T: TestChain>(app: &App, chain: &T) {
     let treasury = funded(app, chain).await;
     let payee = indexed(app, chain).await;
-    app.sql(
-        "CREATE TRIGGER refuse_b BEFORE INSERT ON trigger_run WHEN NEW.\"trigger\" = 'b' \
+    app.sql(dsql::choose!(
+        [sqlite] => "CREATE TRIGGER refuse_b BEFORE INSERT ON trigger_run WHEN NEW.\"trigger\" = 'b' \
          BEGIN SELECT RAISE(ABORT, 'injected'); END;",
-    )
+        [pg] => "CREATE FUNCTION refuse_b() RETURNS trigger LANGUAGE plpgsql \
+         AS $$ BEGIN RAISE EXCEPTION 'injected'; END $$; \
+         CREATE TRIGGER refuse_b BEFORE INSERT ON trigger_run FOR EACH ROW \
+         WHEN (NEW.\"trigger\" = 'b') EXECUTE FUNCTION refuse_b();",
+    ))
     .await;
     // One batch: a round between two creations would decide `a` alone, and
     // its send would leave too little for either to decide again.
@@ -36,7 +40,11 @@ pub(super) async fn case<T: TestChain>(app: &App, chain: &T) {
     assert!(runs(app, "a").await.is_empty(), "a's run kept");
     assert!(sends_from(app, &treasury).await.is_empty(), "a's send kept");
 
-    app.sql("DROP TRIGGER refuse_b;").await;
+    app.sql(dsql::choose!(
+        [sqlite] => "DROP TRIGGER refuse_b;",
+        [pg] => "DROP TRIGGER refuse_b ON trigger_run;",
+    ))
+    .await;
     let sends = decided_after(app, chain, &treasury).await;
     assert_eq!(sends.len(), 2, "{sends:?}");
     assert_eq!(runs(app, "a").await.len(), 1);

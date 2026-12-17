@@ -10,7 +10,7 @@ use ::trigger::{
     selection::Selector,
 };
 use base::{Asset, Assets, Decimal, Network};
-use diesel::{prelude::*, sqlite::Sqlite};
+use diesel::prelude::*;
 use serde::{Deserialize, Serialize};
 use tasks::Job;
 
@@ -137,7 +137,7 @@ impl Condition for Check {
 
 /// One `trigger` row; the API shows it as is.
 #[derive(Clone, Debug, Queryable, Selectable, Insertable, Serialize, utoipa::ToSchema)]
-#[diesel(table_name = triggers, check_for_backend(Sqlite))]
+#[diesel(table_name = triggers, check_for_backend(dsql::Backend))]
 pub(crate) struct Trigger {
     /// Its slug: 1 to 64 of `[a-z0-9-]`.
     pub(crate) id: String,
@@ -283,10 +283,17 @@ pub(crate) mod db {
             .await
     }
 
-    /// Replaces trigger `trigger.id` with `trigger`, keeping its `created_at`;
-    /// how many changed (0 or 1).
-    pub(crate) async fn update(conn: &mut Conn, trigger: &Trigger) -> QueryResult<usize> {
+    /// Replaces trigger `trigger.id` of `trigger.group_id` with `trigger`,
+    /// keeping its `created_at`, and whether it is enabled unless `enabled`
+    /// is given; whether it is. Not found when none, or when another was
+    /// created under its id since (its group is another).
+    pub(crate) async fn update(
+        conn: &mut Conn,
+        trigger: &Trigger,
+        enabled: Option<bool>,
+    ) -> QueryResult<bool> {
         diesel::update(triggers::table.find(&trigger.id))
+            .filter(triggers::group_id.eq(&trigger.group_id))
             .set((
                 triggers::chain.eq(&trigger.chain),
                 triggers::network.eq(&trigger.network),
@@ -294,10 +301,11 @@ pub(crate) mod db {
                 triggers::filter.eq(&trigger.filter),
                 triggers::check.eq(&trigger.check),
                 triggers::action.eq(&trigger.action),
-                triggers::enabled.eq(trigger.enabled),
+                enabled.map(|enabled| triggers::enabled.eq(enabled)),
                 triggers::updated_at.eq(trigger.updated_at),
             ))
-            .execute(conn)
+            .returning(triggers::enabled)
+            .get_result(conn)
             .await
     }
 

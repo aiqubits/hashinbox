@@ -315,7 +315,7 @@ pub(crate) mod db {
                 if *takes >= Decimal::zero() {
                     continue;
                 }
-                ensure!(sender(&ours, id)?.can_spend(takes.clone())?, Refused::Short);
+                ensure!(sender(&ours, id)?.can_spend(takes.clone()), Refused::Short);
             }
             // A counterparty this server does not index leaves no leg.
             let ours = ours.into_keys().collect();

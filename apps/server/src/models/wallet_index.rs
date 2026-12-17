@@ -10,7 +10,6 @@ use diesel::{
     expression::AsExpression,
     prelude::*,
     sql_types::{BigInt, Nullable, Text},
-    sqlite::Sqlite,
 };
 use error::{Context as _, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -228,7 +227,7 @@ pub(crate) mod db {
 
     /// One `wallet_index` row.
     #[derive(Queryable, Selectable, Insertable)]
-    #[diesel(table_name = wallet_index, check_for_backend(Sqlite))]
+    #[diesel(table_name = wallet_index, check_for_backend(dsql::Backend))]
     pub(crate) struct Row {
         id: WalletIndexId,
         wallet_id: WalletId,
@@ -268,7 +267,7 @@ pub(crate) mod db {
     /// one object of a wallet read's `indexes` (SQLite builds the same fields
     /// as JSON).
     #[derive(Queryable, QueryableByName, Selectable, Deserialize)]
-    #[diesel(table_name = wallet_index_with_balance, check_for_backend(Sqlite))]
+    #[diesel(table_name = wallet_index_with_balance, check_for_backend(dsql::Backend))]
     pub(crate) struct IndexRow {
         id: WalletIndexId,
         wallet_id: WalletId,
@@ -281,13 +280,13 @@ pub(crate) mod db {
         indexed_through: Option<i64>,
         behind_tip: Option<i64>,
         finality_at: Option<i64>,
-        balance_confirmed: Option<String>,
-        balance_confirmed_received: Option<String>,
-        balance_confirmed_sent: Option<String>,
-        balance_confirmed_received_usd: Option<String>,
-        balance_confirmed_sent_usd: Option<String>,
-        balance_confirmed_spendable: Option<String>,
-        balance_pending: Option<String>,
+        balance_confirmed: Option<Decimal>,
+        balance_confirmed_received: Option<Decimal>,
+        balance_confirmed_sent: Option<Decimal>,
+        balance_confirmed_received_usd: Option<Decimal>,
+        balance_confirmed_sent_usd: Option<Decimal>,
+        balance_confirmed_spendable: Option<Decimal>,
+        balance_pending: Option<Decimal>,
         keyed: bool,
     }
 
@@ -310,13 +309,21 @@ pub(crate) mod db {
                 indexed_through: row.indexed_through,
                 behind_tip: row.behind_tip,
                 finality_at: row.finality_at,
-                balance_confirmed: row.balance_confirmed,
-                balance_confirmed_received: row.balance_confirmed_received,
-                balance_confirmed_sent: row.balance_confirmed_sent,
-                balance_confirmed_received_usd: row.balance_confirmed_received_usd,
-                balance_confirmed_sent_usd: row.balance_confirmed_sent_usd,
-                balance_confirmed_spendable: row.balance_confirmed_spendable,
-                balance_pending: row.balance_pending,
+                balance_confirmed: row.balance_confirmed.map(|value| value.to_string()),
+                balance_confirmed_received: row
+                    .balance_confirmed_received
+                    .map(|value| value.to_string()),
+                balance_confirmed_sent: row.balance_confirmed_sent.map(|value| value.to_string()),
+                balance_confirmed_received_usd: row
+                    .balance_confirmed_received_usd
+                    .map(|value| value.to_string()),
+                balance_confirmed_sent_usd: row
+                    .balance_confirmed_sent_usd
+                    .map(|value| value.to_string()),
+                balance_confirmed_spendable: row
+                    .balance_confirmed_spendable
+                    .map(|value| value.to_string()),
+                balance_pending: row.balance_pending.map(|value| value.to_string()),
                 keyed: row.keyed,
                 indexed_at: row.indexed_at,
             })
@@ -409,17 +416,22 @@ pub(crate) mod db {
         if ids.is_empty() {
             return Ok(Vec::new());
         }
-        let held: Vec<(String, String, String, String)> = wi::table
+        let held: Vec<(String, String, String, String, Option<Decimal>)> = wi::table
             .filter(wi::id.eq_any(ids))
             .filter(wi::keyed)
-            .filter(wi::balance_pending.ne("0"))
-            .filter(wi::balance_pending.not_like("-%"))
-            .select((wi::chain, wi::network, wi::address, wi::asset))
+            .select((
+                wi::chain,
+                wi::network,
+                wi::address,
+                wi::asset,
+                wi::balance_pending,
+            ))
             .load(conn)
             .await?;
         Ok(held
             .into_iter()
-            .map(|(chain, network, address, asset)| {
+            .filter(|(.., pending)| pending.as_ref().is_some_and(|n| *n > Decimal::zero()))
+            .map(|(chain, network, address, asset, _)| {
                 let network = Network::new(base::Chain::new(chain), network);
                 let asset = Asset {
                     network: network.clone(),
@@ -793,25 +805,19 @@ pub(crate) mod db {
     #[diesel(table_name = wallet_index_with_balance)]
     pub(crate) struct Spending {
         pub(crate) id: String,
-        balance_confirmed_spendable: Option<String>,
+        balance_confirmed_spendable: Option<Decimal>,
     }
 
     impl Spending {
         /// Whether it can spend `takes` (signed: what a send takes is
         /// negative): its `balance_confirmed_spendable` (zero while unknown) plus
         /// `takes` stays at or above zero.
-        ///
-        /// # Errors
-        ///
-        /// When a stored amount does not decode.
-        pub(crate) fn can_spend(&self, takes: Decimal) -> error::Result<bool> {
-            let spendable: Decimal = self
+        pub(crate) fn can_spend(&self, takes: Decimal) -> bool {
+            let spendable = self
                 .balance_confirmed_spendable
-                .as_deref()
-                .unwrap_or("0")
-                .parse()
-                .context("a stored balance does not decode")?;
-            Ok(spendable + takes >= Decimal::zero())
+                .clone()
+                .unwrap_or_else(Decimal::zero);
+            spendable + takes >= Decimal::zero()
         }
     }
 
@@ -875,11 +881,11 @@ pub(crate) mod db {
         let indexed = if fully_indexed {
             "wi.indexed_through >= ? AND wi.state = 0"
         } else {
-            "1"
+            "TRUE"
         };
         // The view's row: its balances at the confirmed position, what a
         // round decides on.
-        let mut query = diesel::sql_query(format!(
+        let mut query = dsql::sql_query(format!(
             "
             SELECT
                 wi.id,
@@ -943,6 +949,8 @@ pub(crate) mod db {
             format!("({})", parts.join(join))
         };
         match selector {
+            // Postgres refuses `IN ()`.
+            Selector::Ids(ids) if ids.is_empty() => "FALSE".to_owned(),
             Selector::Ids(ids) => {
                 binds.extend(ids.iter().cloned());
                 format!("wi.id IN ({})", vec!["?"; ids.len()].join(", "))
@@ -953,11 +961,22 @@ pub(crate) mod db {
             }
             Selector::Tag(name) => {
                 binds.push(name.clone());
-                "EXISTS (SELECT 1 FROM json_each(wi.tags) j WHERE j.value = ?)".to_owned()
+                dsql::choose!(
+                    [sqlite] => "EXISTS (SELECT 1 FROM json_each(wi.tags) j WHERE j.value = ?)",
+                    [pg] => "EXISTS (
+                        SELECT 1 FROM json_array_elements_text(wi.tags::json) AS j (value)
+                        WHERE j.value = ?
+                    )",
+                )
+                .to_owned()
             }
-            Selector::Untagged {} => "json_array_length(wi.tags) = 0".to_owned(),
-            Selector::All(all) => group(all, binds, " AND ", "1"),
-            Selector::Any(any) => group(any, binds, " OR ", "0"),
+            Selector::Untagged {} => dsql::choose!(
+                [sqlite] => "json_array_length(wi.tags) = 0",
+                [pg] => "json_array_length(wi.tags::json) = 0",
+            )
+            .to_owned(),
+            Selector::All(all) => group(all, binds, " AND ", "TRUE"),
+            Selector::Any(any) => group(any, binds, " OR ", "FALSE"),
             Selector::Not(inner) => format!("NOT ({})", picked(inner, binds)),
         }
     }

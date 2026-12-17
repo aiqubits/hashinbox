@@ -13,7 +13,7 @@ use std::{
 };
 
 use base::Decimal;
-use diesel::{prelude::*, sqlite::Sqlite, upsert::excluded};
+use diesel::{prelude::*, upsert::excluded};
 
 use super::{market::Quote, schema::market_candle_1h};
 
@@ -31,7 +31,7 @@ use super::{market::Quote, schema::market_candle_1h};
     serde::Serialize,
     utoipa::ToSchema,
 )]
-#[diesel(table_name = market_candle_1h, check_for_backend(Sqlite))]
+#[diesel(table_name = market_candle_1h, check_for_backend(dsql::Backend))]
 pub(crate) struct MarketCandle1h {
     /// The market (`market.name`) it is of.
     pub(crate) market: String,
@@ -39,10 +39,14 @@ pub(crate) struct MarketCandle1h {
     pub(crate) asset: String,
     /// The hour, Unix seconds, hour-aligned.
     pub(crate) start: i64,
-    pub(crate) open: String,
-    pub(crate) high: String,
-    pub(crate) low: String,
-    pub(crate) close: String,
+    #[schema(value_type = String)]
+    pub(crate) open: Decimal,
+    #[schema(value_type = String)]
+    pub(crate) high: Decimal,
+    #[schema(value_type = String)]
+    pub(crate) low: Decimal,
+    #[schema(value_type = String)]
+    pub(crate) close: Decimal,
     /// When its last quote answered, Unix ms.
     pub(crate) updated_at: i64,
 }
@@ -55,7 +59,7 @@ fn hour_of(at: u64) -> i64 {
 impl MarketCandle1h {
     /// The candle of `quote`'s hour started by it.
     pub(crate) fn open(quote: &Quote) -> Self {
-        let usd = quote.usd.to_string();
+        let usd = quote.usd.clone();
         Self {
             market: quote.market.to_owned(),
             asset: quote.asset.clone(),
@@ -73,17 +77,16 @@ impl MarketCandle1h {
         self.market == quote.market && self.asset == quote.asset && self.start == hour_of(quote.at)
     }
 
-    /// Moves high, low and close by `quote` (same market, asset, hour); a
-    /// kept high or low that does not decode is replaced.
+    /// Moves high, low and close by `quote` (same market, asset, hour).
     pub(crate) fn add(&mut self, quote: &Quote) {
-        let (usd, kept) = (&quote.usd, |text: &str| text.parse::<Decimal>().ok());
-        if kept(&self.high).is_none_or(|high| *usd > high) {
-            self.high = usd.to_string();
+        let usd = &quote.usd;
+        if *usd > self.high {
+            self.high = usd.clone();
         }
-        if kept(&self.low).is_none_or(|low| *usd < low) {
-            self.low = usd.to_string();
+        if *usd < self.low {
+            self.low = usd.clone();
         }
-        self.close = usd.to_string();
+        self.close = usd.clone();
         self.updated_at = i64::try_from(quote.at).unwrap_or(i64::MAX);
     }
 }
@@ -97,15 +100,12 @@ collection! {
 impl MarketCandles1h {
     /// `asset`'s price: the median close of its candles of its newest
     /// hour (a market whose newest is older is left out): the middle one,
-    /// or the mean of the two middle ones; a close that does not decode is
-    /// left out. `None` when none.
+    /// or the mean of the two middle ones. `None` when none.
     pub(crate) fn close(&self, asset: &str) -> Option<Decimal> {
         let of_asset = self.iter().filter(|candle| candle.asset == asset);
         let newest = of_asset.clone().map(|candle| candle.start).max()?;
         let newest = of_asset.filter(|candle| candle.start == newest);
-        let mut closes: Vec<Decimal> = newest
-            .filter_map(|candle| candle.close.parse().ok())
-            .collect();
+        let mut closes: Vec<Decimal> = newest.map(|candle| candle.close.clone()).collect();
         closes.sort_unstable();
         let middle = closes.len() / 2;
         match closes.len() {
@@ -343,8 +343,8 @@ mod tests {
     }
 
     /// `candle`'s open, high, low and close.
-    fn ohlc(candle: &MarketCandle1h) -> [&str; 4] {
-        [&candle.open, &candle.high, &candle.low, &candle.close]
+    fn ohlc(candle: &MarketCandle1h) -> [String; 4] {
+        [&candle.open, &candle.high, &candle.low, &candle.close].map(ToString::to_string)
     }
 
     #[test]
@@ -369,7 +369,7 @@ mod tests {
         assert_eq!(candles.len(), 3);
         assert_eq!(ohlc(&candles[0]), ["100", "110", "100", "110"]);
         assert_eq!(candles[2].start, 3600, "a new hour, a new candle");
-        assert_eq!(candles[2].open, "300");
+        assert_eq!(candles[2].open.to_string(), "300");
     }
 
     #[test]

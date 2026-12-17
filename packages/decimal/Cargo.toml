@@ -17,6 +17,7 @@ bigdecimal.workspace = true
 num-bigint.workspace = true
 error = { path = "../error" }
 diesel = { version = "=2.3.14", default-features = false, optional = true }
+serde = { workspace = true, features = ["alloc"], optional = true }
 
 [lints]
 workspace = true

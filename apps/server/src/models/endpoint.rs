@@ -1,5 +1,5 @@
 //! Every network's RPC nodes, one `network_endpoint` row each, in failover
-//! order (seeded by `seed.sql`), changed by verified edits. A node with its
+//! order (seeded by `init.*.sql`), changed by verified edits. A node with its
 //! counts and state is read with its network (`network`).
 
 use super::{EndpointFailure, EndpointStats, schema::network_endpoint};

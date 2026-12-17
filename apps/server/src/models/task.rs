@@ -1,8 +1,8 @@
-//! `q`: one row per queued job for its whole life (`init.sql`). The
+//! `q`: one row per queued job for its whole life (`init.*.sql`). The
 //! statements behind `tasks::Store` (`crate::usecase::tasks`), the queue's
 //! rules among them: line order, conflicts, skips, expiry and leases.
 
-use diesel::{prelude::*, sqlite::Sqlite};
+use diesel::prelude::*;
 use error::Context as _;
 use error::Wrap as _;
 use tasks::{Id, Job, Status, Topic};
@@ -11,7 +11,7 @@ use super::{int, schema::q, uint};
 
 /// One queued job as written; its id is the row's.
 #[derive(Debug, Queryable, Selectable, Insertable, AsChangeset)]
-#[diesel(table_name = q, check_for_backend(Sqlite), treat_none_as_null = true)]
+#[diesel(table_name = q, check_for_backend(dsql::Backend), treat_none_as_null = true)]
 pub(crate) struct Task {
     pub(crate) topic: String,
     pub(crate) kind: String,
@@ -209,7 +209,7 @@ pub(crate) mod db {
             blocker: Option<i64>,
         }
 
-        let due: Vec<Due> = diesel::sql_query(
+        let due: Vec<Due> = dsql::sql_query(
             "SELECT
                 job.id,
                 (SELECT MIN(other.id) FROM q other
@@ -228,14 +228,16 @@ pub(crate) mod db {
         Ok(due.into_iter().map(|job| (job.id, job.blocker)).collect())
     }
 
-    /// Marks job `id` skipped at `now`, giving way to `holder`.
+    /// Marks job `id` skipped at `now`, giving way to `holder`; not one a
+    /// late run ended since [`due`] read it.
     pub(crate) async fn skip(
         conn: &mut Conn,
         id: i64,
         holder: i64,
         now: i64,
     ) -> QueryResult<usize> {
-        diesel::update(q::table.find(id))
+        let due = q::status.eq_any([0, 1]).and(q::run_at.le(now));
+        diesel::update(q::table.find(id).filter(due))
             .set((
                 q::status.eq(4),
                 q::reason.eq(format!("skipped: {holder}")),
@@ -246,14 +248,16 @@ pub(crate) mod db {
     }
 
     /// Marks jobs `ids` running until `until`, their attempt counted; them,
-    /// oldest first.
+    /// oldest first. Not one a late run ended since [`due`] read it.
     pub(crate) async fn lease(
         conn: &mut Conn,
         ids: &[i64],
         now: i64,
         until: i64,
     ) -> QueryResult<Vec<(i64, Task)>> {
-        let mut leased: Vec<(i64, Task)> = diesel::update(q::table.filter(q::id.eq_any(ids)))
+        let due = q::status.eq_any([0, 1]).and(q::run_at.le(now));
+        let jobs = q::table.filter(q::id.eq_any(ids)).filter(due);
+        let mut leased: Vec<(i64, Task)> = diesel::update(jobs)
             .set((
                 q::status.eq(1),
                 q::attempts.eq(q::attempts + 1),
@@ -339,12 +343,18 @@ pub(crate) mod db {
         if let Some(network) = filter.network {
             query = query
                 .filter(
-                    sql::<Bool>("json_extract(input, '$.chain') = ")
-                        .bind::<Text, _>(network.chain.to_string()),
+                    sql::<Bool>(dsql::choose!(
+                        [sqlite] => "json_extract(input, '$.chain') = ",
+                        [pg] => "input::json ->> 'chain' = ",
+                    ))
+                    .bind::<Text, _>(network.chain.to_string()),
                 )
                 .filter(
-                    sql::<Bool>("json_extract(input, '$.network') = ")
-                        .bind::<Text, _>(network.name.clone()),
+                    sql::<Bool>(dsql::choose!(
+                        [sqlite] => "json_extract(input, '$.network') = ",
+                        [pg] => "input::json ->> 'network' = ",
+                    ))
+                    .bind::<Text, _>(network.name.clone()),
                 );
         }
         if let Some(kind) = filter.kind {

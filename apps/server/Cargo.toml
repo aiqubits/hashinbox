@@ -11,6 +11,10 @@ name = "hashinbox"
 path = "src/main.rs"
 
 [features]
+default = ["sqlite"]
+# The database, one per build: the one SQLite file, or Postgres.
+sqlite = ["dsql/sqlite", "diesel/sqlite", "diesel/returning_clauses_for_sqlite_3_35", "dep:libsqlite3-sys"]
+pg = ["dsql/pg", "diesel/postgres_backend"]
 solana-node = []
 
 [dependencies]
@@ -44,8 +48,8 @@ serde_path_to_error = "=0.1.20"
 diesel.workspace = true
 # The pool and its transactions, over diesel-async; code not yet async runs
 # through `dsql::blocking`.
-dsql = { path = "../../packages/dsql" }
-libsqlite3-sys.workspace = true
+dsql = { path = "../../packages/dsql", default-features = false, features = ["decimal"] }
+libsqlite3-sys = { workspace = true, optional = true }
 # The job queue contract and runner; its SQLite store is `src/usecase/tasks.rs`.
 tasks = { path = "../../packages/tasks", features = ["runner"] }
 tokio = { workspace = true, features = ["fs", "net", "process", "rt", "signal", "sync", "time"] }

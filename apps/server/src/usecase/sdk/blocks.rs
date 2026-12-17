@@ -34,7 +34,8 @@ impl BlockStore for Stores {
             }
             for leg in block.legs.iter() {
                 let txid = leg.transaction.as_ref().map_or("-", |id| id.txid.as_str());
-                let total = leg.total.as_deref().unwrap_or("-");
+                let total = leg.total.as_ref().map(ToString::to_string);
+                let total = total.as_deref().unwrap_or("-");
                 tracing::info!(
                     target: crate::events::INDEX_LEG,
                     wallet = %leg.address, asset = %leg.asset, kind = leg.kind_name(),

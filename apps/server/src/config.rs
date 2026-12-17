@@ -1,13 +1,8 @@
 //! The command line: what the server needs before it can open the database
-//! (its file and its binding), each flag with
+//! (its URL and its binding), each flag with
 //! an environment fallback. Everything else is in the database.
 
-use std::{
-    env,
-    error::Error,
-    net::SocketAddr,
-    path::{self, PathBuf},
-};
+use std::{env, error::Error, net::SocketAddr};
 
 use error::{Context as _, Kind, Wrap as _, bail, ensure};
 
@@ -47,17 +42,44 @@ pub(crate) struct Cli {
 
 #[derive(clap::Subcommand)]
 pub(crate) enum Command {
-    /// Run the server; a new database file is created first.
+    /// Run the server; an empty database gets its schema first.
     Serve(Serve),
+    /// Create the schema in an empty database and exit.
+    Migration(Storage),
 }
 
-/// The database file.
+/// The database.
 #[derive(clap::Args)]
 pub(crate) struct Storage {
-    /// The SQLite file; a relative path resolves against the working
-    /// directory.
-    #[arg(long, env = "HASHINBOX_DB", default_value = ".data/hashinbox.db")]
-    db: PathBuf,
+    /// The URL of this build's database. SQLite: `sqlite://folder/file.db`
+    /// against the working directory, `sqlite:///folder/file.db` from the
+    /// root. Postgres: `postgres://user:password@host/database`.
+    #[arg(
+        long,
+        env = "HASHINBOX_DB",
+        hide_env_values = true,
+        default_value = DB
+    )]
+    db: String,
+}
+
+/// The database when none is given.
+const DB: &str = dsql::choose!(
+    [sqlite] => "sqlite://.data/hashinbox.db",
+    [pg] => "postgres://localhost/hashinbox",
+);
+
+impl Storage {
+    /// The database's URL.
+    ///
+    /// # Errors
+    ///
+    /// When it is none; said without its text, which may hold a password.
+    pub(crate) fn url(&self) -> error::Result<dsql::Url> {
+        (self.db.parse::<dsql::Url>())
+            .wrap(Kind::InvalidArgument)
+            .with_context(|| format!("--db (HASHINBOX_DB) must be a URL, as {DB}"))
+    }
 }
 
 /// `serve`'s flags.
@@ -116,22 +138,10 @@ fn filter<S: Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>>(
     Ok(env.or(filter_fn(|metadata: &Metadata<'_>| metadata.is_span())))
 }
 
-impl Storage {
-    /// The file's absolute path: `--db` against the working directory.
-    ///
-    /// # Errors
-    ///
-    /// When the path is empty or does not resolve.
-    pub(crate) fn path(&self) -> error::Result<PathBuf> {
-        error::ensure!(
-            !self.db.as_os_str().is_empty(),
-            InvalidArgument,
-            "storage path must not be empty"
-        );
-        path::absolute(&self.db)
-            .wrap(error::Kind::InvalidArgument)
-            .context("storage path is not resolvable against the working directory")
-    }
+/// What `migration` logs, as `serve` does by default: lines on stdout.
+pub(crate) fn stdout() -> impl Subscriber {
+    let lines = tracing_subscriber::fmt::layer().event_format(Line);
+    tracing_subscriber::registry().with(lines.with_filter(LevelFilter::INFO))
 }
 
 impl Serve {

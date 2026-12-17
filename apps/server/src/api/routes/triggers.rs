@@ -344,23 +344,20 @@ async fn replace(
     scope::require!(session, "com.hashinbox.triggers");
     let Json(definition) = request?;
     definition.validate()?;
-    // Its id, creation time and group kept; `enabled` too when not given:
-    // read and written in one transaction, so a pause between them stays.
+    // Its id, creation time and group kept, which never change; `enabled`
+    // too when not given: not written, so a pause meanwhile stays.
     let row = dsql::with_conn(&state.db, async |c| {
-        dsql::begin(c, async |tx| {
-            let kept = trigger::db::get_by_id(tx, &path.id).await.optional()?;
-            let kept = kept.ok_or_else(|| Error::not_found("no such trigger"))?;
-            let definition = Definition {
-                enabled: definition.enabled.or(Some(kept.enabled)),
-                ..definition
-            };
-            let row = definition.trigger(path.id, kept.group_id, kept.created_at, now());
-            check(&state.container, &state.actions, &row)?;
-            let changed = trigger::db::update(tx, &row).await?;
-            ensure!(changed != 0, NotFound, "no such trigger");
-            Ok::<_, Error>(row)
+        let missing = || Error::not_found("no such trigger");
+        let kept = trigger::db::get_by_id(c, &path.id).await.optional()?;
+        let kept = kept.ok_or_else(missing)?;
+        let enabled = definition.enabled;
+        let row = definition.trigger(path.id, kept.group_id, kept.created_at, now());
+        check(&state.container, &state.actions, &row)?;
+        let updated = trigger::db::update(c, &row, enabled).await.optional()?;
+        Ok::<_, Error>(Trigger {
+            enabled: updated.ok_or_else(missing)?,
+            ..row
         })
-        .await
     });
     Ok(Json(row.await?))
 }

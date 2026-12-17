@@ -373,6 +373,7 @@ fn value_of<T: DeserializeOwned>(
 pub(crate) mod db {
     #[allow(clippy::wildcard_imports, reason = "the model file's own items")]
     use super::*;
+    use diesel::upsert::excluded;
     use dsql::{Conn, prelude::RunQueryDsl};
 
     /// Key `key`'s kept JSON; not found unless written.
@@ -413,12 +414,19 @@ pub(crate) mod db {
         public: bool,
         now: i64,
     ) -> QueryResult<()> {
-        diesel::replace_into(setting::table)
+        diesel::insert_into(setting::table)
             .values((
                 setting::key.eq(key),
                 setting::value.eq(value),
                 setting::public.eq(public),
                 setting::updated_at.eq(now),
+            ))
+            .on_conflict(setting::key)
+            .do_update()
+            .set((
+                setting::value.eq(excluded(setting::value)),
+                setting::public.eq(excluded(setting::public)),
+                setting::updated_at.eq(excluded(setting::updated_at)),
             ))
             .execute(conn)
             .await

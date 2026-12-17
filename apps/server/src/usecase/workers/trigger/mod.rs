@@ -32,7 +32,7 @@ use super::{TIMEOUT, broadcast::SendIntent, index::Target};
 use crate::{
     db::Db,
     models::{Json, Task as Row, TriggerRun, int, network_index, task, trigger, trigger_run, uint},
-    usecase::{tasks::Queue, trigger::Sqlite},
+    usecase::{tasks::Queue, trigger::SqlStore},
 };
 
 /// The job kind.
@@ -122,7 +122,7 @@ impl Worker for Round {
             );
             // Its wallet reads are pinned to `confirmed`, and the round's
             // topic keeps the network's broadcasts out: no snapshot needed.
-            let mut store = Sqlite::new(self.db.clone(), network.clone(), confirmed);
+            let mut store = SqlStore::new(self.db.clone(), network.clone(), confirmed);
             let decided = round.run(&mut store, triggers).await;
             let (evaluated, mut fired, mut refused, mut wallets) = (decided.len(), 0, 0, 0);
             for one in &decided {

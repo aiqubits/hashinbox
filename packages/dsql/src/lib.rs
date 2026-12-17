@@ -15,8 +15,10 @@
 //!   never a loop of single inserts;
 //! - [`Page`], [`Cursor`], [`Keyed`], [`Paged`], [`after`] and [`before`]:
 //!   keyset paging, a key out as a cursor and back;
-//! - [`choose`], [`sqlite!`] and [`pg!`]: what differs per backend, picked
-//!   when building.
+//! - [`choose!`], [`sqlite!`] and [`pg!`]: what differs per backend, picked
+//!   when building;
+//! - [`sql_query`]: a raw query whose placeholders are written once;
+//! - [`batch`] and [`empty`]: a schema run on a database that holds none.
 //!
 //! One backend per build: feature `sqlite` (the default) or `pg`. Queries
 //! use [`prelude`], which brings diesel's prelude with diesel-async's
@@ -33,21 +35,35 @@ mod conn;
 mod decimal;
 mod insert;
 mod page;
+#[cfg(feature = "pg")]
+mod pg;
+#[cfg(feature = "sqlite")]
+mod sqlite;
 mod tx;
 mod types;
 
-pub use backend::{batch, choose};
-pub use conn::{Backend, Config, Conn, Pool, Pooled, with_conn};
+/// The backend built: `pg.rs` and `sqlite.rs` have the same names.
+#[cfg(feature = "pg")]
+use pg as driver;
 #[cfg(feature = "sqlite")]
-pub use conn::{OnConnect, Raw};
+use sqlite as driver;
+
+pub use backend::{batch, empty, sql_query};
+pub use conn::{Backend, Config, Pool, Pooled, with_conn};
 #[cfg(feature = "decimal")]
 pub use decimal::{PG_SUM_DECIMAL, sql_types, sum_decimal};
+pub use driver::Conn;
 pub use insert::InsertAll;
 pub use page::{
     After, Before, Cursor, DEFAULT_LIMIT, Keyed, MAX_LIMIT, Page, PageError, Paged, after, before,
 };
+#[cfg(feature = "sqlite")]
+pub use sqlite::{OnConnect, Raw};
 pub use tx::{begin, in_transaction, read};
 pub use types::{Json, int, uint, write_text};
+
+/// What [`Config::url`] is.
+pub use url::Url;
 
 /// Diesel, for the paths [`text!`] expands to.
 pub use diesel;

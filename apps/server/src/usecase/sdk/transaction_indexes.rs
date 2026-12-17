@@ -81,9 +81,10 @@ impl TransactionIndexStore for Stores {
         let id = id(index)?;
         let mut conn = self.db.conn().await?;
         dsql::begin(&mut conn, async |tx| {
-            // Given up whether or not its transaction is pending.
-            transaction_index::db::give_up(tx, &[&id], Why::Jump.as_str()).await?;
             indexes::forget(tx, &[&id], Why::Jump).await?;
+            // Given up whether or not its transaction is pending; after it, as
+            // a payment's own writes go, so the two never wait for each other.
+            transaction_index::db::give_up(tx, &[&id], Why::Jump.as_str()).await?;
             Ok::<_, error::Error>(())
         })
         .await

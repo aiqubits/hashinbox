@@ -79,10 +79,11 @@ async fn database(size: usize, test: impl AsyncFnOnce(&Database) -> QueryResult<
         .tempdir()
         .expect("private test directory");
     #[cfg(feature = "sqlite")]
-    let url = directory.path().join("test.db").display().to_string();
+    let url = format!("sqlite://{}/test.db", directory.path().display());
     #[cfg(feature = "pg")]
     let url = std::env::var("DSQL_TEST_DATABASE_URL")
         .expect("set DSQL_TEST_DATABASE_URL to a disposable PostgreSQL test database");
+    let url: dsql::Url = url.parse().expect("a URL");
 
     #[cfg(feature = "pg")]
     let schema = directory
@@ -93,7 +94,7 @@ async fn database(size: usize, test: impl AsyncFnOnce(&Database) -> QueryResult<
         .expect("ASCII test directory")
         .to_owned();
     #[cfg(feature = "pg")]
-    let admin_pool = Pool::open(Config::new(&url)).expect("admin pool");
+    let admin_pool = Pool::open(Config::new(url.clone())).expect("admin pool");
     #[cfg(feature = "pg")]
     let mut admin = admin_pool.conn().await.expect("admin connection");
     let mut config = Config::new(url);
@@ -194,6 +195,57 @@ async fn set_number(conn: &mut Conn, value: i64) -> QueryResult<()> {
         .execute(conn)
         .await
         .map(drop)
+}
+
+#[tokio::test]
+async fn a_raw_query_binds_placeholders_in_order_or_by_number() {
+    #[derive(diesel::QueryableByName)]
+    struct Pair {
+        #[diesel(sql_type = diesel::sql_types::BigInt)]
+        first: i64,
+        #[diesel(sql_type = diesel::sql_types::BigInt)]
+        second: i64,
+    }
+    database(1, async |db| {
+        let mut conn = db.conn().await;
+        for (sql, pair) in [
+            ("SELECT ? AS first, ? AS second", (7, 9)),
+            ("SELECT ?2 AS first, ?1 + ?1 AS second", (9, 14)),
+        ] {
+            let row: Pair = dsql::sql_query(sql)
+                .bind::<diesel::sql_types::BigInt, _>(7)
+                .bind::<diesel::sql_types::BigInt, _>(9)
+                .get_result(&mut conn)
+                .await?;
+            assert_eq!((row.first, row.second), pair);
+        }
+        Ok(())
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_database_is_empty_until_it_holds_a_table() {
+    database(1, async |db| {
+        let mut conn = db.conn().await;
+        assert!(!dsql::empty(&mut conn).await?);
+        conn.batch_execute("DROP TABLE entries; DROP TABLE amounts")
+            .await?;
+        assert!(dsql::empty(&mut conn).await?);
+        // An extension's views are not the application's. Rolled back: the
+        // extension is the whole database's.
+        dsql::pg! {
+            let added = dsql::begin(&mut conn, async |tx| {
+                tx.batch_execute("CREATE EXTENSION pg_stat_statements").await?;
+                assert!(dsql::empty(tx).await?);
+                Err::<(), _>(Error::RollbackTransaction)
+            })
+            .await;
+            assert!(matches!(added, Err(Error::RollbackTransaction)));
+        }
+        Ok(())
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -398,9 +450,9 @@ async fn invalid_or_oversized_database_amounts_fail_to_decode() {
         let mut conn = db.conn().await;
         let oversized = format!("1{}", "0".repeat(Decimal::MAX_LEN));
         for value in ["NaN", "Infinity", "-Infinity", &oversized] {
-            let result = diesel::sql_query(dsql::choose(
-                "SELECT ?1 AS amount",
-                "SELECT CAST($1 AS monetary) AS amount",
+            let result = diesel::sql_query(dsql::choose!(
+                [sqlite] => "SELECT ?1 AS amount",
+                [pg] => "SELECT CAST($1 AS monetary) AS amount",
             ))
             .bind::<Text, _>(value)
             .get_result::<AmountValue>(&mut conn)

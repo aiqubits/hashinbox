@@ -1,5 +1,5 @@
 //! The hashinbox process: reads its command line (`config`), opens the
-//! one SQLite file (created when new), builds the container (`base::Container`) of every
+//! database (its schema created when empty), builds the container (`base::Container`) of every
 //! `enabled` `network` row, each network over its stored nodes (`usecase::Transport`)
 //! and built by its chain, registered here (the only module that names a
 //! chain crate); runs the workers (each network's indexer, the send queue)
@@ -42,8 +42,14 @@ async fn main() -> Result<(), AnyError> {
             println!("{}", serde_json::to_string_pretty(&api::openapi())?);
             return Ok(());
         }
-        None => error::bail!("usage: hashinbox serve | --openapi (see --help)"),
+        None => error::bail!("usage: hashinbox serve | migration | --openapi (see --help)"),
 
+        Some(Command::Migration(storage)) => {
+            db::Db::open(storage.url()?)
+                .with_subscriber(config::stdout())
+                .await?;
+            return Ok(());
+        }
         Some(Command::Serve(serve)) => serve,
     };
     config.validate()?;
@@ -52,9 +58,9 @@ async fn main() -> Result<(), AnyError> {
     });
 
     // The one subscriber: stdout, and the `log` table and its live feed.
-    // The file, created when new; logged on stdout alone, as its `log`
-    // table may not exist yet.
-    let db = db::Db::open_or_create(&config.storage.path()?)
+    // The database, its schema created when empty; logged on stdout alone,
+    // as its `log` table may not exist yet.
+    let db = db::Db::open(config.storage.url()?)
         .with_subscriber(config.stdout_subscriber()?)
         .await?;
     let logs = usecase::logs::feed();

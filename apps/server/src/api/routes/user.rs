@@ -212,20 +212,12 @@ async fn start_two_factor(
         created_at: now(),
     };
     let uri = totp::uri(&row.secret, TOTP_ISSUER, &user.email);
-    dsql::with_conn(&state.db, async |c| {
-        dsql::begin(c, async |tx| {
-            let kept = user_2fa::db::get(tx, &row.user_id).await.optional()?;
-            ensure!(
-                kept.is_none_or(|kept| kept.confirmed_at.is_none()),
-                FailedPrecondition,
-                "two-factor is on: turn it off first"
-            );
-            user_2fa::db::upsert(tx, &row).await?;
-            Ok::<_, Error>(())
-        })
-        .await
-    })
-    .await?;
+    let kept = dsql::with_conn(&state.db, async |c| user_2fa::db::upsert(c, &row).await).await?;
+    ensure!(
+        kept > 0,
+        FailedPrecondition,
+        "two-factor is on: turn it off first"
+    );
     Ok((StatusCode::CREATED, Json(StartResponse { uri })))
 }
 

@@ -1093,6 +1093,48 @@ async fn two_factor_codes_travel_in_x_totp() {
     }
 }
 
+/// As two servers on one Postgres may get them.
+#[tokio::test(flavor = "multi_thread")]
+async fn of_two_requests_at_once_one_uses_the_code() {
+    let (router, db, _directory) = app().await;
+    let body = json!({"email": ROOT_EMAIL, "name": "root", "password": ROOT_PASSWORD});
+    let (status, root) = call(&router, Method::POST, "/v1/users", None, Some(body)).await;
+    assert_eq!(status, StatusCode::CREATED, "{root}");
+    let (session, id) = (root["token"].as_str(), root["user"]["id"].as_str().unwrap());
+
+    let (status, _) = call(&router, Method::POST, "/v1/user/2fa", session, None).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let row = user_2fa::db::get(&mut db.conn().await.unwrap(), id).await;
+    let code = totp::code(&row.unwrap().secret, now() / totp::STEP);
+    let confirm = || {
+        let at = (Method::POST, "/v1/user/2fa/confirm");
+        call_totp(&router, at, session, Some(&code), None)
+    };
+    let (one, other) = tokio::join!(confirm(), confirm());
+    let used = [&one, &other].map(|(status, ..)| *status == StatusCode::NO_CONTENT);
+    assert!(used[0] != used[1], "{one:?} {other:?}");
+
+    // A login's code still being used by another: waited for, then refused.
+    let mut conn = db.conn().await.unwrap();
+    let row = user_2fa::db::get(&mut conn, id).await.unwrap();
+    let next = row.last_step.unwrap() + 1;
+    let code = totp::code(&row.secret, next);
+    let email = root["user"]["email"].clone();
+    let late = dsql::begin(&mut conn, async |tx| {
+        assert_eq!(user_2fa::db::use_step(tx, &row, next, 0).await?, 1);
+        let router = router.clone();
+        let late = tokio::spawn(async move {
+            let body = json!({"email": email, "password": ROOT_PASSWORD});
+            let at = (Method::POST, "/v1/session");
+            call_totp(&router, at, None, Some(&code), Some(body)).await
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        Ok::<_, diesel::result::Error>(late)
+    });
+    let (status, _, refused) = late.await.unwrap().await.unwrap();
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{refused}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_login_session_past_half_its_ttl_is_renewed_in_x_session() {
     let (router, db, _directory) = app().await;

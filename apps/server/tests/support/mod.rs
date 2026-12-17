@@ -148,9 +148,9 @@ async fn seed(db: &crate::db::Db, network: NetworkConfig, urls: Vec<String>) {
     let mut conn = db.conn().await.expect("a connection");
     dsql::begin(&mut conn, async |tx| {
         let (chain, name) = (network.network.chain.to_string(), network.network.name);
-        diesel::sql_query(
+        dsql::sql_query(
             "INSERT INTO network (chain, network, chain_id, testnet, enabled, block_time_ms, \
-             confirmations, settings) VALUES (?, ?, ?, ?, 1, ?, ?, ?)",
+             confirmations, settings) VALUES (?, ?, ?, ?, TRUE, ?, ?, ?)",
         )
         .bind::<Text, _>(&chain)
         .bind::<Text, _>(&name)
@@ -168,7 +168,7 @@ async fn seed(db: &crate::db::Db, network: NetworkConfig, urls: Vec<String>) {
                 base::AssetKind::Native => "native",
                 base::AssetKind::Contract => "contract",
             };
-            diesel::sql_query(
+            dsql::sql_query(
                 "INSERT INTO network_asset (chain, network, asset, kind, contract, ticker, \
                  decimals) VALUES (?, ?, ?, ?, ?, ?, ?)",
             )
@@ -183,7 +183,7 @@ async fn seed(db: &crate::db::Db, network: NetworkConfig, urls: Vec<String>) {
             .await?;
         }
         for (position, url) in urls.iter().enumerate() {
-            diesel::sql_query(
+            dsql::sql_query(
                 "INSERT INTO network_endpoint (chain, network, url, position) VALUES (?, ?, ?, ?)",
             )
             .bind::<Text, _>(&chain)

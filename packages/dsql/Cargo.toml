@@ -9,8 +9,17 @@ description = "One place that names the SQL backend: pool, transactions, portabl
 default = ["sqlite"]
 # SQLite through diesel-async's blocking wrapper.
 sqlite = ["diesel/sqlite", "diesel-async/sqlite", "decimal?/sqlite"]
-# PostgreSQL through diesel-async's native async connection.
-pg = ["diesel/postgres_backend", "diesel-async/postgres", "decimal?/pg"]
+# PostgreSQL through diesel-async's native async connection, over TLS
+# (rustls, the system's roots) as the URL's `sslmode` asks.
+pg = [
+    "diesel/postgres_backend",
+    "diesel-async/postgres",
+    "decimal?/pg",
+    "dep:rustls",
+    "dep:rustls-platform-verifier",
+    "dep:tokio-postgres",
+    "dep:tokio-postgres-rustls",
+]
 # Exact amounts: `decimal::Decimal` as TEXT on SQLite, NUMERIC on Postgres.
 decimal = ["dep:decimal", "decimal/diesel"]
 
@@ -21,10 +30,15 @@ diesel-async = { version = "0.9", default-features = false, features = ["deadpoo
 # diesel-async's pool, with a runtime so `Pool::conn` can time out.
 deadpool = { version = "0.13", default-features = false, features = ["managed", "rt_tokio_1"] }
 decimal = { path = "../decimal", optional = true }
+rustls = { version = "0.23", default-features = false, features = ["std", "ring", "tls12"], optional = true }
+rustls-platform-verifier = { version = "0.5", default-features = false, optional = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 # The blocking pool SQLite connections open on.
 tokio = { version = "=1.49.0", default-features = false, features = ["rt"] }
+tokio-postgres = { version = "0.7", default-features = false, features = ["runtime"], optional = true }
+tokio-postgres-rustls = { version = "0.14", default-features = false, optional = true }
+url = "2"
 
 [dev-dependencies]
 # This package on itself: its example has every optional part. No

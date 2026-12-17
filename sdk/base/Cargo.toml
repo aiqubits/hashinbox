@@ -14,7 +14,7 @@ testing = ["rpc/testing"]
 [dependencies]
 async-trait.workspace = true
 crypto = { path = "../../packages/crypto" }
-decimal = { path = "../../packages/decimal" }
+decimal = { path = "../../packages/decimal", features = ["serde"] }
 error = { path = "../../packages/error" }
 tracing.workspace = true
 rpc = { path = "../../packages/rpc" }

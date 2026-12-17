@@ -1,5 +1,6 @@
-//! Diesel's view of `init.sql`, written by hand to match it; `Db::open_or_create`
-//! executes the SQL files on a new file, nothing here creates a table.
+//! Diesel's view of `init.lite.sql` and `init.pg.sql`, written by hand to match
+//! them; `Db::open` executes the build's on an empty database, nothing here
+//! creates a table.
 
 diesel::table! {
     block (id) {
@@ -42,19 +43,19 @@ diesel::table! {
         kind -> Integer,
         address -> Text,
         asset -> Text,
-        amount -> Text,
+        amount -> dsql::sql_types::Amount,
         coin_txid -> Nullable<Text>,
         coin_index -> Nullable<BigInt>,
         wallet_index_id -> Text,
         position -> Nullable<BigInt>,
         seq -> Nullable<BigInt>,
-        total -> Nullable<Text>,
-        total_received -> Nullable<Text>,
-        total_sent -> Nullable<Text>,
+        total -> Nullable<dsql::sql_types::Amount>,
+        total_received -> Nullable<dsql::sql_types::Amount>,
+        total_sent -> Nullable<dsql::sql_types::Amount>,
         archived_at -> Nullable<BigInt>,
-        amount_usd -> Nullable<Text>,
-        total_received_usd -> Nullable<Text>,
-        total_sent_usd -> Nullable<Text>,
+        amount_usd -> Nullable<dsql::sql_types::Amount>,
+        total_received_usd -> Nullable<dsql::sql_types::Amount>,
+        total_sent_usd -> Nullable<dsql::sql_types::Amount>,
     }
 }
 
@@ -167,13 +168,13 @@ diesel::table! {
         indexed_through -> Nullable<BigInt>,
         behind_tip -> Nullable<BigInt>,
         finality_at -> Nullable<BigInt>,
-        balance_confirmed -> Nullable<Text>,
-        balance_confirmed_received -> Nullable<Text>,
-        balance_confirmed_sent -> Nullable<Text>,
-        balance_confirmed_received_usd -> Nullable<Text>,
-        balance_confirmed_sent_usd -> Nullable<Text>,
-        balance_confirmed_spendable -> Nullable<Text>,
-        balance_pending -> Nullable<Text>,
+        balance_confirmed -> Nullable<dsql::sql_types::Amount>,
+        balance_confirmed_received -> Nullable<dsql::sql_types::Amount>,
+        balance_confirmed_sent -> Nullable<dsql::sql_types::Amount>,
+        balance_confirmed_received_usd -> Nullable<dsql::sql_types::Amount>,
+        balance_confirmed_sent_usd -> Nullable<dsql::sql_types::Amount>,
+        balance_confirmed_spendable -> Nullable<dsql::sql_types::Amount>,
+        balance_pending -> Nullable<dsql::sql_types::Amount>,
     }
 }
 
@@ -344,10 +345,10 @@ diesel::table! {
         market -> Text,
         asset -> Text,
         start -> BigInt,
-        open -> Text,
-        high -> Text,
-        low -> Text,
-        close -> Text,
+        open -> dsql::sql_types::Amount,
+        high -> dsql::sql_types::Amount,
+        low -> dsql::sql_types::Amount,
+        close -> dsql::sql_types::Amount,
         updated_at -> BigInt,
     }
 }

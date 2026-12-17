@@ -35,7 +35,10 @@ impl User2fa {
 pub(crate) mod db {
     #[allow(clippy::wildcard_imports, reason = "the model file's own items")]
     use super::*;
+    use diesel::upsert::excluded;
     use dsql::{Conn, prelude::RunQueryDsl};
+
+    use crate::db::coalesce;
 
     /// User `user_id`'s TOTP; not found when none.
     pub(crate) async fn get(conn: &mut Conn, user_id: &str) -> QueryResult<User2fa> {
@@ -46,9 +49,12 @@ pub(crate) mod db {
             .await
     }
 
-    /// Keeps `row`, replacing its user's unconfirmed one.
-    pub(crate) async fn upsert(conn: &mut Conn, row: &User2fa) -> QueryResult<()> {
-        diesel::replace_into(user_2fa::table)
+    /// Keeps `row`, replacing its user's unconfirmed one; how many: 0 when
+    /// a confirmed one is kept.
+    pub(crate) async fn upsert(conn: &mut Conn, row: &User2fa) -> QueryResult<usize> {
+        use diesel::query_dsl::methods::FilterDsl as _;
+
+        diesel::insert_into(user_2fa::table)
             .values((
                 user_2fa::user_id.eq(&row.user_id),
                 user_2fa::secret.eq(&row.secret),
@@ -56,26 +62,40 @@ pub(crate) mod db {
                 user_2fa::last_step.eq(row.last_step),
                 user_2fa::created_at.eq(row.created_at),
             ))
+            .on_conflict(user_2fa::user_id)
+            .do_update()
+            .set((
+                user_2fa::secret.eq(excluded(user_2fa::secret)),
+                user_2fa::confirmed_at.eq(excluded(user_2fa::confirmed_at)),
+                user_2fa::last_step.eq(excluded(user_2fa::last_step)),
+                user_2fa::created_at.eq(excluded(user_2fa::created_at)),
+            ))
+            .filter(user_2fa::confirmed_at.is_null())
             .execute(conn)
             .await
-            .map(drop)
     }
 
-    /// Records that user `user_id` used the code of `step`, confirming it at
-    /// `at` (Unix ms) if not yet; how many.
+    /// Records that `row`'s user used the code of `step`, confirming it at
+    /// `at` (Unix ms) if not yet; how many: 0 when that step or a later one
+    /// is used already, or the secret is another by now. One statement, so a
+    /// code sent twice at once is used once.
     pub(crate) async fn use_step(
         conn: &mut Conn,
-        user_id: &str,
+        row: &User2fa,
         step: i64,
         at: i64,
     ) -> QueryResult<usize> {
-        diesel::update(user_2fa::table.find(user_id))
-            .filter(user_2fa::confirmed_at.is_null())
-            .set(user_2fa::confirmed_at.eq(at))
-            .execute(conn)
-            .await?;
-        diesel::update(user_2fa::table.find(user_id))
-            .set(user_2fa::last_step.eq(step))
+        diesel::update(user_2fa::table.find(&row.user_id))
+            .filter(user_2fa::secret.eq(&row.secret))
+            .filter(
+                user_2fa::last_step
+                    .is_null()
+                    .or(user_2fa::last_step.lt(step)),
+            )
+            .set((
+                user_2fa::last_step.eq(step),
+                user_2fa::confirmed_at.eq(coalesce(user_2fa::confirmed_at, at).nullable()),
+            ))
             .execute(conn)
             .await
     }
