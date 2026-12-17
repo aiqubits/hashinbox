@@ -38,8 +38,7 @@ pub(crate) struct Index {
     /// null: no tip known yet (the job failed before its first).
     #[schema(required)]
     pub(crate) tip: Option<u64>,
-    /// `tip - confirmations` (saturating), written with it; always present,
-    /// null with it.
+    /// The chain's final position, null until known even when a tip is available.
     #[schema(required)]
     pub(crate) confirmed: Option<u64>,
     /// The last kept block; always present, null: none yet.
@@ -80,7 +79,7 @@ pub(crate) struct Network {
     pub(crate) enabled: bool,
     /// The chain's block (slot) time, in milliseconds.
     pub(crate) block_time_ms: u64,
-    /// Positions below the tip before a block counts as confirmed.
+    /// Depth used when the chain falls back to confirmations.
     pub(crate) confirmations: u64,
     /// How many positions below the tip a wallet's start may be; at least
     /// `confirmations`. Always present, null: no limit. Null on a chain that

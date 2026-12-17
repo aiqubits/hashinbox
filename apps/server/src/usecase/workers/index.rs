@@ -1,7 +1,7 @@
 //! The index job: one per `enabled` network, never finished. Each run
 //! steps the network's indexer (`base::Indexer::next`), writes each step to
 //! its `network_index` row, made by the first step that knows the tip (tip,
-//! confirmed position `tip - confirmations`, last kept block, and what the
+//! chain final position, last kept block, and what the
 //! counters grew by since the last write), and asks to run
 //! again: at once while behind, one interval later once at the tip. A
 //! network whose every node is disabled stops (`Ack::Idle`), asking
@@ -193,7 +193,7 @@ impl Index {
             Ok(service) => service,
             Err(error) => return Ack::Fail(format!("{error:#}")),
         };
-        let (indexer, confirmations) = (service.indexer.clone(), service.confirmations);
+        let indexer = service.indexer.clone();
         let later = now.saturating_add(millis(indexer.interval()));
         // No node to ask: the job stops; enabling a node queues it again.
         if !self.container.has_node(&network) {
@@ -211,9 +211,7 @@ impl Index {
                 closed.clone_from(&after.error);
             }
             // No tip yet: no row to write.
-            if let Some(step) =
-                models::NetworkIndex::step(&before, &after, confirmations, tasks::now())
-            {
+            if let Some(step) = models::NetworkIndex::step(&before, &after, tasks::now()) {
                 let saved = dsql::with_conn(&self.db, async |c| {
                     models::network_index::db::upsert(c, &network, &step).await
                 });

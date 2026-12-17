@@ -7308,7 +7308,7 @@
               "null"
             ],
             "format": "int64",
-            "description": "`tip - confirmations` (saturating), written with it; always present,\nnull with it.",
+            "description": "The chain's final position, null until known even when a tip is available.",
             "minimum": 0
           },
           "failures": {
@@ -7472,7 +7472,7 @@
           "confirmations": {
             "type": "integer",
             "format": "int64",
-            "description": "Positions below the tip before a block counts as confirmed.",
+            "description": "Depth used when the chain falls back to confirmations.",
             "minimum": 0
           },
           "native": {
@@ -8216,7 +8216,7 @@
           "confirmations": {
             "type": "integer",
             "format": "int64",
-            "description": "Positions below the tip before a block counts as confirmed.",
+            "description": "Depth used when the chain falls back to confirmations.",
             "minimum": 0
           },
           "enabled": {

@@ -218,7 +218,7 @@ class ConfiguredNetwork:
     # The chain's own id of the network (Ethereum chain id, Solana genesis
     # hash); always present, null where the name is enough.
     chain_id: str | None
-    # Positions below the tip before a block counts as confirmed.
+    # Depth used when the chain falls back to confirmations.
     confirmations: int
     # Whether the server starts indexing it.
     enabled: bool
@@ -1595,8 +1595,7 @@ class NetworkIndexing:
     blocks: int
     # Unix ms of the indexer's last read whose tip moved; always present.
     checked_at: int | None
-    # `tip - confirmations` (saturating), written with it; always present,
-    # null with it.
+    # The chain's final position, null until known even when a tip is available.
     confirmed: int | None
     # Failed steps.
     failures: int
@@ -1733,7 +1732,7 @@ class NewNetwork:
     # chain id, the Solana or Tron genesis hash; null or empty for
     # Bitcoin, which the name identifies.
     chain_id: str | None = None
-    # Positions below the tip before a block counts as confirmed.
+    # Depth used when the chain falls back to confirmations.
     confirmations: int
     native: NativeAsset
     # The network's name: 1 to 64 of `a-z`, `0-9` and `-` (`my-devnet`).
@@ -2401,7 +2400,7 @@ class StoredNetwork:
     # The chain's own id of the network (Ethereum chain id, Solana genesis
     # hash); always present, null where the name is enough.
     chain_id: str | None
-    # Positions below the tip before a block counts as confirmed.
+    # Depth used when the chain falls back to confirmations.
     confirmations: int
     # Whether the server starts indexing it.
     enabled: bool

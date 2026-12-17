@@ -1,11 +1,10 @@
 -- The hashinbox server's one SQLite file, created by `hashinbox serve`
 -- on a new file (`Db::open`, embedded from here), with its starting rows at
--- the end. No migrations: a schema
--- change means a fresh file.
+-- the end. Network startup also accepts an older, required confirmed height.
 
 -- The SDK schema: what `base`'s stores keep (BlockStore, TransactionStore,
 -- InputStore, WalletStore, WalletIndexStore), in the one SQLite file. Applied
--- once to a new file by the caller (`hashinbox serve`); no migrations.
+-- once to a new file by the caller (`hashinbox serve`).
 -- Enable foreign_keys on every connection.
 --
 -- A network is (chain, network). Positions and heights are SQLite integers;
@@ -383,8 +382,8 @@ LEFT JOIN leg n ON n.id = (
 -- One row per network the server knows: what does not change while it
 -- runs. `chain_id`, the chain's own id of it (Ethereum chain id, Solana
 -- genesis hash; NULL where the name is enough). `block_time_ms`, the chain's
--- block (slot) time. `confirmations`, positions below the tip before a block
--- counts as confirmed. `max_depth`, how many positions below the tip a
+-- block (slot) time. `confirmations`, the configured depth used on chains
+-- without a finality signal. `max_depth`, how many positions below the tip a
 -- wallet's start may be (NULL: no limit); at least `confirmations`; NULL on
 -- a chain that reads balances (its line is its final block).
 -- `explorer_address` / `explorer_transaction`, page URLs with `{address}` /
@@ -458,8 +457,8 @@ CREATE INDEX market_candle_1h_start ON market_candle_1h (start, asset);
 
 -- What each network's indexer last wrote, written the first time its tip is
 -- known (no row: no tip yet; the server indexes every `enabled` network):
--- `tip`, the node's newest block; `confirmed`, `tip - confirmations`
--- (saturating), written with it; `indexed`, the last kept block (NULL: none
+-- `tip`, the node's newest block; `confirmed`, the chain's final position
+-- (NULL until known); `indexed`, the last kept block (NULL: none
 -- yet); `checked_at`, Unix ms of the last step whose tip moved. `blocks`
 -- (kept), `reorgs` and `failures` count since the row was made. Why a step
 -- failed is the index job's `q.reason`.
@@ -467,7 +466,7 @@ CREATE TABLE network_index (
     chain      TEXT    NOT NULL,
     network    TEXT    NOT NULL,
     tip        INTEGER NOT NULL,
-    confirmed  INTEGER NOT NULL,
+    confirmed  INTEGER,
     indexed    INTEGER,
     checked_at INTEGER,
     blocks     INTEGER NOT NULL DEFAULT 0,
@@ -852,11 +851,10 @@ CREATE TABLE setting (
 -- chain's own knobs (empty: every default). Ethereum fetches 10 blocks a
 -- step (`batch`), which public nodes serve without rate-limiting. Ethereum
 -- and Solana read balances: no `max_depth`; Ethereum's line is the block
--- after its confirmed one (64 confirmations: about two epochs, where
--- `finalized` sits), Solana's its tip less `read_depth` (a setting, default
--- 1000; at least `confirmations`). BNB Smart Chain (`bnb`) is Ethereum's
--- EVM under its own name: 0.45 s blocks, 15 confirmations (fast finality
--- finalizes within a few blocks), BEP-20 stablecoins at 18 decimals. Tron
+-- after its finalized one (64 blocks for the initial wallet window),
+-- Solana's its tip less `read_depth` (a setting, default 1000; at least
+-- `confirmations`). BNB Smart Chain (`bnb`) uses Ethereum's finality rule
+-- with a 15-block wallet window and BEP-20 stablecoins at 18 decimals. Tron
 -- reads no balance: it reads every block from a watch's start (no
 -- `max_depth`: no limit), confirmed 19 below the tip (about its solidified
 -- block), 10 blocks a step (two requests each).

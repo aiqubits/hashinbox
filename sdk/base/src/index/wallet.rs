@@ -117,7 +117,8 @@ impl WalletIndexTarget {
 /// The tips; `requested_from` the start (the produced tip when fresh),
 /// refused above the produced tip; the birthday: on a chain that settles or whose line is [`Line::Final`], the
 /// block below the line, whatever the start (the next step settles it; the
-/// confirmed block on [`Line::Final`]); else ([`Line::Depth`]) the start,
+/// finalized block on [`Line::Final`], or a depth estimate while unknown);
+/// else ([`Line::Depth`]) the start,
 /// refused when older than the tip less the depth.
 #[async_trait::async_trait]
 impl IntoIndex<WalletIndex> for WalletIndexTarget {
@@ -145,6 +146,12 @@ impl IntoIndex<WalletIndex> for WalletIndexTarget {
         );
         let confirmations = self.chain.confirmations();
         let birthday = match self.chain.line() {
+            // Before the first report depth only chooses a starting point.
+            Line::Final => self
+                .chain
+                .finality(tips)
+                .await?
+                .unwrap_or_else(|| tips.confirmed(confirmations)),
             line @ Line::Depth(depth) if !self.settles => {
                 let earliest = line.at(tips, confirmations);
                 ensure!(

@@ -33,8 +33,7 @@ pub struct Stats {
     pub last: Option<BlockHeader>,
     /// The chain's newest block at the last step; with `last`, the lag.
     pub tip: Option<u64>,
-    /// The confirmed position at the last step: `confirmations` below
-    /// `tip` ([`crate::Tips::confirmed`]).
+    /// The last step's final position, unknown until the chain reports one.
     pub confirmed: Option<u64>,
     /// The chain's line ([`Chained::line`]) at the last step: nothing below
     /// it is read.
@@ -81,7 +80,7 @@ pub trait Indexes: Send + Sync {
     async fn next(&self, from: u64, through: Option<u64>) -> error::Result<Option<u64>>;
 
     /// Closes the gaps of its items whose next block is below `line`, the
-    /// chain's, `confirmed` its confirmed position ([`crate::Tips::confirmed`]).
+    /// chain's, `confirmed` its final position ([`Chained::finality`]).
     ///
     /// # Errors
     ///
@@ -274,23 +273,27 @@ impl Indexer {
             .instrument(tracing::info_span!("index.tips"));
         let tips = tips.await?;
         let tip = tips.position;
-        let confirmations = self.chain.confirmations();
-        let confirmed = tips.confirmed(confirmations);
-        let line = self.chain.line().at(tips, confirmations);
+        let confirmed = self.chain.finality(tips).await?;
+        let line = match self.chain.line() {
+            crate::Line::Final => confirmed.map_or(0, |end| end.saturating_add(1)),
+            line => line.at(tips, self.chain.confirmations()),
+        };
         {
             let mut stats = self.stats.get();
             stats.tip = Some(tip);
-            stats.confirmed = Some(confirmed);
+            stats.confirmed = confirmed;
             stats.line = Some(line);
         }
         if let Some(reorged) = self.check(line, last.as_ref()).await? {
             return Ok(reorged);
         }
         let mut closed = true;
-        for part in &self.parts {
-            if let Err(error) = part.close(line, confirmed).await {
-                self.stats.get().fail(&error);
-                closed = false;
+        if let Some(confirmed) = confirmed {
+            for part in &self.parts {
+                if let Err(error) = part.close(line, confirmed).await {
+                    self.stats.get().fail(&error);
+                    closed = false;
+                }
             }
         }
         // After the closes: no item left to read is below the line.

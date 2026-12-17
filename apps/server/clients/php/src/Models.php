@@ -295,7 +295,7 @@ final readonly class ConfiguredNetwork
      * @param string $chain Chain name.
      * @param ?string $chainId The chain's own id of the network (Ethereum chain id, Solana genesis
      *     hash); always present, null where the name is enough.
-     * @param int $confirmations Positions below the tip before a block counts as confirmed.
+     * @param int $confirmations Depth used when the chain falls back to confirmations.
      * @param bool $enabled Whether the server starts indexing it.
      * @param list<RpcNode> $endpoints Its nodes as stored, in failover order; none enabled: no call can go
      *     out, its index job idles and its payments wait.
@@ -2217,8 +2217,7 @@ final readonly class NetworkIndexing
     /**
      * @param int $blocks Blocks kept.
      * @param ?int $checkedAt Unix ms of the indexer's last read whose tip moved; always present.
-     * @param ?int $confirmed `tip - confirmations` (saturating), written with it; always present,
-     *     null with it.
+     * @param ?int $confirmed The chain's final position, null until known even when a tip is available.
      * @param int $failures Failed steps.
      * @param ?int $indexed The last kept block; always present, null: none yet.
      * @param ?string $jobReason Why its index job's last run failed or idles (the job's `reason`),
@@ -2423,7 +2422,7 @@ final readonly class NewNetwork
     /**
      * @param int $blockTimeMs The chain's block (slot) time, in milliseconds.
      * @param string $chain A chain of `GET /v1/networks`' `chains`.
-     * @param int $confirmations Positions below the tip before a block counts as confirmed.
+     * @param int $confirmations Depth used when the chain falls back to confirmations.
      * @param string $network The network's name: 1 to 64 of `a-z`, `0-9` and `-` (`my-devnet`).
      *     Bitcoin's names its network (`mainnet`, `testnet`, `signet`,
      *     `regtest`).
@@ -3423,7 +3422,7 @@ final readonly class StoredNetwork
      * @param string $chain Chain name.
      * @param ?string $chainId The chain's own id of the network (Ethereum chain id, Solana genesis
      *     hash); always present, null where the name is enough.
-     * @param int $confirmations Positions below the tip before a block counts as confirmed.
+     * @param int $confirmations Depth used when the chain falls back to confirmations.
      * @param bool $enabled Whether the server starts indexing it.
      * @param list<RpcNode> $endpoints Its nodes as stored, in failover order; none enabled: no call can go
      *     out, its index job idles and its payments wait.

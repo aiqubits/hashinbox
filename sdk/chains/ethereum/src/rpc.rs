@@ -4,7 +4,7 @@
 use std::{
     collections::BTreeMap,
     sync::{
-        Arc,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -46,6 +46,7 @@ pub struct Client(Arc<Inner>);
 struct Inner {
     node: Info,
     network: Network,
+    finalized: Mutex<Option<Identity>>,
     /// Set once the node refuses `eth_getBlockReceipts`: receipts then come
     /// one per transaction.
     receipts_by_transaction: AtomicBool,
@@ -58,6 +59,7 @@ impl Client {
         Self(Arc::new(Inner {
             node: Info::new(transport),
             network,
+            finalized: Mutex::default(),
             receipts_by_transaction: AtomicBool::new(false),
         }))
     }
@@ -78,6 +80,111 @@ impl Client {
         Ok(Tips {
             position: position.to::<u64>(),
         })
+    }
+
+    /// A request may reach a different node. Verify the saved height and
+    /// hash alongside the read before using its result.
+    async fn checked<T: serde::de::DeserializeOwned>(
+        &self,
+        method: &str,
+        params: Value,
+        anchor: Option<Identity>,
+    ) -> error::Result<T> {
+        let Some(anchor) = anchor else {
+            return self.0.node.call(method, params).await;
+        };
+        let [reply] = self
+            .checked_batch(vec![Call::new(method, params)], Some(anchor))
+            .await?
+            .try_into()
+            .map_err(|_| error::Error::unavailable("missing Ethereum reply"))?;
+        decode(method, reply)
+    }
+
+    async fn checked_batch(
+        &self,
+        mut calls: Vec<Call>,
+        anchor: Option<Identity>,
+    ) -> error::Result<Vec<Result<RawJson, ::rpc::Error>>> {
+        let Some(anchor) = anchor else {
+            return self.batch(calls).await;
+        };
+        let height = anchor.height();
+        calls.push(header_at(height));
+        let mut replies = self.batch(calls).await?;
+        let proof = replies.pop().context("missing Ethereum block proof")?;
+        let block: Option<Identity> = decode("eth_getBlockByNumber", proof)?;
+        ensure!(
+            block == Some(anchor),
+            Unavailable,
+            "Ethereum node cannot verify finalized block {height}"
+        );
+        Ok(replies)
+    }
+
+    /// Client clones share the finalized block. Do not hold the lock across
+    /// the node call or overwrite a newer report from a concurrent reader.
+    pub(crate) async fn finality(&self, tips: Tips) -> error::Result<Option<u64>> {
+        let previous = self.checkpoint();
+        let report: Option<Identity> = self
+            .checked(
+                "eth_getBlockByNumber",
+                json!(["finalized", false]),
+                previous,
+            )
+            .await?;
+        self.observe(tips, previous, report)
+    }
+
+    fn observe(
+        &self,
+        tips: Tips,
+        previous: Option<Identity>,
+        report: Option<Identity>,
+    ) -> error::Result<Option<u64>> {
+        let mut last = self
+            .0
+            .finalized
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        ensure!(
+            *last == previous || *last == report,
+            Aborted,
+            "finalized block changed, retry"
+        );
+        if let Some(old) = previous {
+            ensure!(
+                old.height() <= tips.position,
+                Unavailable,
+                "tip behind finalized block"
+            );
+            if let Some(new) = report
+                && new.number == old.number
+            {
+                ensure!(new == old, Unavailable, "conflicting finalized block");
+            }
+            if report.is_none_or(|new| new.number <= old.number) {
+                return Ok(Some(old.height()));
+            }
+        }
+        let Some(next) = report else {
+            return Ok(None);
+        };
+        ensure!(
+            next.height() <= tips.position,
+            Unavailable,
+            "finalized block above tip"
+        );
+        *last = Some(next);
+        Ok(Some(next.height()))
+    }
+
+    fn checkpoint(&self) -> Option<Identity> {
+        *self
+            .0
+            .finalized
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Blocks `start..=end`, linked, legs of ether and of `tokens` only. Two
@@ -311,11 +418,14 @@ impl Client {
         height: u64,
     ) -> error::Result<Decimal> {
         let at = format!("{height:#x}");
+        let anchor = self.checkpoint();
         let Some(token) = token else {
             let wei: U256 = self
-                .0
-                .node
-                .call("eth_getBalance", json!([hex::encode_prefixed(owner), at]))
+                .checked(
+                    "eth_getBalance",
+                    json!([hex::encode_prefixed(owner), at]),
+                    anchor,
+                )
                 .await?;
             return Ok(decimal(wei));
         };
@@ -323,7 +433,7 @@ impl Client {
             "to": hex::encode_prefixed(token),
             "data": hex::encode_prefixed(erc20::balance_of(*owner)),
         });
-        let word: Bytes = self.0.node.call("eth_call", json!([call, at])).await?;
+        let word: Bytes = self.checked("eth_call", json!([call, at]), anchor).await?;
         let amount = erc20::decode_balance(&word).with_context(|| format!("ERC-20 {token}"))?;
         Ok(decimal(amount))
     }
@@ -382,12 +492,12 @@ impl Client {
     ///
     /// A node failure.
     pub async fn mined_in(&self, id: B256) -> error::Result<Option<(u64, bool)>> {
+        let anchor = self.checkpoint();
         let receipt: Option<Receipt> = self
-            .0
-            .node
-            .call(
+            .checked(
                 "eth_getTransactionReceipt",
                 json!([hex::encode_prefixed(id)]),
+                anchor,
             )
             .await?;
         Ok(receipt.map(|receipt| {
@@ -441,12 +551,13 @@ impl Client {
         let count = retry.len();
         let method = "eth_getBlockByNumber";
         retry.extend([
-            Call::new(method, json!([format!("{height:#x}"), false])),
+            header_at(height),
             Call::new("eth_blockNumber", json!([])),
             Call::new(method, json!(["finalized", false])),
         ]);
         // batch checks the length and the transport restores call order by ID.
-        let mut replies = self.batch(retry).await?;
+        let previous = self.checkpoint();
+        let mut replies = self.checked_batch(retry, previous).await?;
         let [header, tip, finalized] = replies
             .split_off(count)
             .try_into()
@@ -467,7 +578,7 @@ impl Client {
         let tip: U64 = decode("eth_blockNumber", tip)?;
         let report: Option<RetryHeader> = decode(method, finalized)?;
         ensure!(header.number <= tip, Unavailable, "receipt block above tip");
-        if let Some(end) = report {
+        if let Some(end) = &report {
             ensure!(end.number <= tip, Unavailable, "finalized block above tip");
             let finalized_height = end.number.to::<u64>();
             let consistent = match finalized_height.abs_diff(height) {
@@ -486,8 +597,15 @@ impl Client {
                 _ => true,
             };
             ensure!(consistent, Unavailable, "conflicting finalized block");
+        }
+        if receipts.is_none() {
+            let report = report.map(|end| Identity {
+                number: end.number,
+                hash: end.hash,
+            });
+            self.observe(Tips { position: tip.to() }, previous, report)?;
             ensure!(
-                receipts.is_some() || end.number < header.number,
+                report.is_none_or(|end| height > end.height()),
                 NotServed { position: height }
             );
         }
@@ -670,6 +788,13 @@ fn block(
     })
 }
 
+fn header_at(height: u64) -> Call {
+    Call::new(
+        "eth_getBlockByNumber",
+        json!([format!("{height:#x}"), false]),
+    )
+}
+
 /// The transaction objects of `wire`.
 fn listed(wire: &WireBlock) -> &[Value] {
     wire.transactions.as_transactions().unwrap_or_default()
@@ -822,6 +947,19 @@ struct RetryHeader {
     number: U64,
     hash: B256,
     parent_hash: B256,
+}
+
+/// A finality checkpoint always includes a hash.
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
+struct Identity {
+    number: U64,
+    hash: B256,
+}
+
+impl Identity {
+    fn height(self) -> u64 {
+        self.number.to()
+    }
 }
 
 /// `eth_getBlockByNumber(n, false)`, for its time.

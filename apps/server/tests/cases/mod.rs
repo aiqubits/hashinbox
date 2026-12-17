@@ -69,9 +69,7 @@ scenarios! {
         #[ignore = "finding: a node answering garbage is never failed over; the index fails every interval (a storm)"] cluster
     ];
     finality: ethereum => chain_ethereum::testing::Ethereum [cluster];
-    finalized: ethereum => chain_ethereum::testing::Ethereum [
-        #[ignore = "finding: confirmed is tip - confirmations; no node's finalized bounds the confirmed balance"] cluster
-    ];
+    finalized: ethereum => chain_ethereum::testing::Ethereum [cluster];
     backlog: ethereum => chain_ethereum::testing::Ethereum [single];
     queued: ethereum => chain_ethereum::testing::Ethereum [single];
     partial: ethereum => chain_ethereum::testing::Ethereum [single];

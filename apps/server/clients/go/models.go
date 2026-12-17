@@ -96,7 +96,7 @@ type ConfiguredNetwork struct {
 	// The chain's own id of the network (Ethereum chain id, Solana genesis
 	// hash); always present, null where the name is enough.
 	ChainID *string `json:"chain_id"`
-	// Positions below the tip before a block counts as confirmed.
+	// Depth used when the chain falls back to confirmations.
 	Confirmations int64 `json:"confirmations"`
 	// Whether the server starts indexing it.
 	Enabled bool `json:"enabled"`
@@ -756,8 +756,7 @@ type NetworkIndexing struct {
 	Blocks int64 `json:"blocks"`
 	// Unix ms of the indexer's last read whose tip moved; always present.
 	CheckedAt *int64 `json:"checked_at"`
-	// `tip - confirmations` (saturating), written with it; always present,
-	// null with it.
+	// The chain's final position, null until known even when a tip is available.
 	Confirmed *int64 `json:"confirmed"`
 	// Failed steps.
 	Failures int64 `json:"failures"`
@@ -815,7 +814,7 @@ type NewNetwork struct {
 	// chain id, the Solana or Tron genesis hash; null or empty for
 	// Bitcoin, which the name identifies.
 	ChainID *string `json:"chain_id,omitempty"`
-	// Positions below the tip before a block counts as confirmed.
+	// Depth used when the chain falls back to confirmations.
 	Confirmations int64       `json:"confirmations"`
 	Native        NativeAsset `json:"native"`
 	// The network's name: 1 to 64 of `a-z`, `0-9` and `-` (`my-devnet`).
@@ -1141,7 +1140,7 @@ type StoredNetwork struct {
 	// The chain's own id of the network (Ethereum chain id, Solana genesis
 	// hash); always present, null where the name is enough.
 	ChainID *string `json:"chain_id"`
-	// Positions below the tip before a block counts as confirmed.
+	// Depth used when the chain falls back to confirmations.
 	Confirmations int64 `json:"confirmations"`
 	// Whether the server starts indexing it.
 	Enabled bool `json:"enabled"`

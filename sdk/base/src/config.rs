@@ -26,7 +26,7 @@ pub struct NetworkConfig {
     pub testnet: bool,
     /// The chain's block (or slot) time.
     pub block_time: Duration,
-    /// Positions a block needs below the tip to count as confirmed.
+    /// Fallback positions a block needs below the tip to count as confirmed.
     pub confirmations: u64,
     /// Positions below the tip a watch's start may be; `None`: no limit.
     /// At least `confirmations`. A chain that reads balances has none: its
@@ -110,8 +110,7 @@ pub struct Service {
     /// Tells whether a transaction was mined through a final block; `None`
     /// where the chain cannot.
     pub confirmer: Option<Arc<dyn Confirmer>>,
-    /// Positions a block needs below the tip to count as confirmed: the
-    /// confirmed position is `tip - confirmations`.
+    /// Fallback finality depth for chains without a protocol finality point.
     pub confirmations: u64,
     /// How its sent payments are checked and bumped.
     pub tracking: Tracking,

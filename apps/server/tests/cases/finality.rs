@@ -1,8 +1,6 @@
-//! Nodes disagree on what is finalized (one a block behind its head, the
-//! other six) and the primary changes mid-way: the confirmed position and
-//! the confirmed balance only ever grow. The server's rule: confirmed is
-//! the indexed tip less the network's `confirmations`; a node's
-//! `finalized` only tells pruned receipts from receipts not ready.
+//! The first node reports finality one block behind its head, the second
+//! six blocks behind. Switching nodes must not move the confirmed position
+//! or the confirmed balance backwards.
 
 use std::cell::Cell;
 

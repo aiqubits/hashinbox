@@ -140,12 +140,189 @@ fn the_tip_is_the_newest_block_and_confirmed_is_confirmations_below() {
     script.exhausted();
 }
 
+#[test]
+fn finality_uses_the_node_finalized_block() {
+    let script = Script::new([Reply::ok(
+        "eth_getBlockByNumber",
+        block(9, 0xcc, 0xbb, vec![], json!([])),
+    )
+    .expecting(json!(["finalized", false]))]);
+    let chain = connect(&script, &config());
+
+    let finality = block_on(chain.finality(Tips { position: 16 })).unwrap();
+    assert_eq!(finality, Some(9));
+    script.exhausted();
+}
+
 fn proof(height: u64, own: u64) -> Reply {
     Reply::ok(
         "eth_getBlockByNumber",
         block(height, own, 0, vec![], json!([])),
     )
     .expecting(json!([format!("{height:#x}"), false]))
+}
+
+#[test]
+fn a_null_tag_is_unknown_until_a_verified_report() {
+    let tag =
+        |block| Reply::ok("eth_getBlockByNumber", block).expecting(json!(["finalized", false]));
+    let script = Script::new([
+        tag(Value::Null),
+        tag(block(90, 0xaa, 0, vec![], json!([]))),
+        tag(Value::Null),
+        proof(90, 0xaa),
+    ]);
+    let chain = connect(&script, &config());
+    let tips = Tips { position: 102 };
+    for expected in [None, Some(90), Some(90)] {
+        assert_eq!(block_on(chain.finality(tips)).unwrap(), expected);
+    }
+    script.exhausted();
+}
+
+#[test]
+fn depth_cannot_settle_a_payment_or_balance_before_the_first_report() {
+    let script = Script::new([]);
+    let chain = connect(&script, &config());
+    let id = TransactionId::new(network(), hash(0xab));
+    for _ in 0..2 {
+        script.push([
+            Reply::ok("eth_blockNumber", json!("0x64")),
+            Reply::ok("eth_getBlockByNumber", Value::Null).expecting(json!(["finalized", false])),
+        ]);
+    }
+    assert_eq!(block_on(chain.confirm(&id, 95)).unwrap(), None);
+    let balance = block_on(chain.balance(&address(1), &Asset::native(network()), 95));
+    assert_eq!(balance.unwrap(), None);
+    script.exhausted();
+}
+
+#[test]
+fn a_receipt_requires_the_same_finalized_block_on_the_node_serving_it() {
+    let script = Script::new([]);
+    let chain = connect(&script, &config());
+    let id = TransactionId::new(network(), hash(0xab));
+    let tag = |height| {
+        Reply::ok(
+            "eth_getBlockByNumber",
+            block(height, 0xaa, 0, vec![], json!([])),
+        )
+        .expecting(json!(["finalized", false]))
+    };
+    script.push([tag(90)]);
+    block_on(chain.finality(Tips { position: 100 })).unwrap();
+    let lagging = || [Reply::ok("eth_blockNumber", json!("0x64")), tag(85)];
+    // A different fork already at the tag read.
+    script.push(lagging());
+    script.push([proof(90, 0xbb)]);
+    assert!(block_on(chain.confirm(&id, 88)).is_err());
+    script.push(lagging());
+    script.push([Reply::ok("eth_getBlockByNumber", Value::Null)]);
+    assert!(block_on(chain.confirm(&id, 88)).is_err());
+    // The receipt can be routed to a different node after reading the tag.
+    for own in [0xbb, 0xaa] {
+        script.push(lagging());
+        script.push([
+            proof(90, 0xaa),
+            Reply::ok(
+                "eth_getTransactionReceipt",
+                json!({"blockNumber": "0x58", "status": "0x1"}),
+            ),
+            proof(90, own),
+        ]);
+        let confirmed = block_on(chain.confirm(&id, 88));
+        if own == 0xaa {
+            assert_eq!(confirmed.unwrap().unwrap().found, Some(88));
+        } else {
+            assert!(confirmed.is_err());
+        }
+    }
+    script.exhausted();
+}
+
+#[test]
+fn a_conflicting_report_cannot_replace_a_verified_block() {
+    let tag = |own| {
+        Reply::ok("eth_getBlockByNumber", block(90, own, 0, vec![], json!([])))
+            .expecting(json!(["finalized", false]))
+    };
+    let script = Script::new([
+        tag(0xaa),
+        tag(0xbb),
+        proof(90, 0xaa),
+        Reply::ok("eth_getBlockByNumber", Value::Null).expecting(json!(["finalized", false])),
+        proof(90, 0xaa),
+    ]);
+    let chain = connect(&script, &config());
+    let tips = Tips { position: 100 };
+    assert_eq!(block_on(chain.finality(tips)).unwrap(), Some(90));
+    assert!(block_on(chain.finality(tips)).is_err());
+    assert_eq!(block_on(chain.finality(tips)).unwrap(), Some(90));
+    script.exhausted();
+}
+
+#[test]
+fn finality_propagates_a_node_error() {
+    let error = Reply::failure("eth_getBlockByNumber", -32_601, "the method does not exist");
+    let script = Script::new([error.expecting(json!(["finalized", false]))]);
+    let chain = connect(&script, &config());
+
+    assert!(block_on(chain.finality(Tips { position: 16 })).is_err());
+    script.exhausted();
+}
+
+#[test]
+fn a_finality_error_stops_the_index_step_until_the_node_recovers() {
+    let script = Script::new([
+        Reply::ok("eth_blockNumber", json!("0x14")),
+        Reply::failure("eth_getBlockByNumber", -32_000, "temporarily unavailable")
+            .expecting(json!(["finalized", false])),
+    ]);
+    let storage = Arc::new(Memory::new()).storage(Arc::new(base::NoHoldings));
+    let service = Factory::from(config())
+        .service(&storage, Arc::new(script.clone()))
+        .unwrap();
+    let indexer = service.indexer;
+    assert!(block_on(indexer.next()).is_err());
+    let stats = indexer.stats();
+    assert_eq!((stats.tip, stats.confirmed), (None, None));
+
+    script.push(confirmed_at_12());
+    block_on(indexer.next()).unwrap();
+    let stats = indexer.stats();
+    assert_eq!((stats.tip, stats.confirmed), (Some(20), Some(12)));
+    script.exhausted();
+}
+
+#[test]
+fn client_blocks_keeps_the_checkpoint_across_calls_and_clones() {
+    let script = Script::new([]);
+    let client = Client::new(Arc::new(script.clone()), config().native());
+    let tokens = chain_ethereum::Tokens::new(network(), [(TOKEN.parse().unwrap(), 6)]);
+    let tx = transaction(0, 1, &account(2), 1);
+    let wire = block(HEIGHT, OWN, 4, vec![tx], json!([]));
+    for (index, reader) in [client.clone(), client].iter().enumerate() {
+        let tag = if index == 0 {
+            block(4, 4, 0, vec![], json!([]))
+        } else {
+            Value::Null
+        };
+        script.push([
+            Reply::ok("eth_getBlockByNumber", wire.clone()),
+            Reply::ok("eth_getBlockReceipts", Value::Null),
+            no_logs(),
+            Reply::ok("eth_getBlockReceipts", Value::Null),
+            proof(HEIGHT, OWN),
+            Reply::ok("eth_blockNumber", json!("0x10")),
+            Reply::ok("eth_getBlockByNumber", tag).expecting(json!(["finalized", false])),
+        ]);
+        if index == 1 {
+            script.push([proof(4, 4)]);
+        }
+        let run = block_on(reader.blocks(HEIGHT, HEIGHT, &tokens)).unwrap();
+        assert!(run.is_empty());
+    }
+    script.exhausted();
 }
 
 #[test]
@@ -158,7 +335,7 @@ fn missing_receipts_are_pruned_only_through_the_finalized_block() {
     let chain = Factory::from(config).chain(&rpc);
     let tx = transaction(0, 1, &account(2), 1);
     let wire = block(HEIGHT, OWN, 4, vec![tx], json!([]));
-    let read = |header: Value| {
+    let read = |header: Value, previous: Option<(u64, u64)>| {
         script.push([
             Reply::ok("eth_getBlockByNumber", wire.clone()),
             Reply::ok("eth_getBlockReceipts", Value::Null),
@@ -168,26 +345,37 @@ fn missing_receipts_are_pruned_only_through_the_finalized_block() {
             Reply::ok("eth_blockNumber", json!("0x10")),
             Reply::ok("eth_getBlockByNumber", header).expecting(json!(["finalized", false])),
         ]);
+        if let Some((h, own)) = previous {
+            script.push([proof(h, own)]);
+        }
         block_on(chain.blocks(HEIGHT, HEIGHT))
     };
     let tag = |height, own| block(height, own, 0, vec![], json!([]));
-    assert!(read(Value::Null).unwrap().is_empty());
+    assert!(read(Value::Null, None).unwrap().is_empty());
     // Blocks, receipts, logs, then one batch for the retry and its proofs.
     assert_eq!(switch.requests(), 4);
-    assert!(read(tag(4, 4)).unwrap().is_empty());
+    assert!(read(tag(4, 4), None).unwrap().is_empty());
     for invalid in [
         tag(4, 0xbb),
         tag(HEIGHT, 0xbb),
         tag(HEIGHT + 1, 0x66),
         tag(17, 17),
     ] {
-        assert!(read(invalid).unwrap_err().find::<NotServed>().is_none());
+        assert!(
+            read(invalid, Some((4, 4)))
+                .unwrap_err()
+                .find::<NotServed>()
+                .is_none()
+        );
     }
-    for valid in [
-        tag(HEIGHT, OWN),
-        block(HEIGHT + 1, 0x66, OWN, vec![], json!([])),
+    for (valid, previous) in [
+        (tag(HEIGHT, OWN), (4, 4)),
+        (
+            block(HEIGHT + 1, 0x66, OWN, vec![], json!([])),
+            (HEIGHT, OWN),
+        ),
     ] {
-        let error = read(valid).unwrap_err();
+        let error = read(valid, Some(previous)).unwrap_err();
         assert_eq!(
             error.find::<NotServed>(),
             Some(&NotServed { position: HEIGHT })
@@ -319,6 +507,19 @@ fn a_successful_retry_resumes_the_run_with_the_next_block() {
         run[1].transactions.0[0].state,
         TransactionState::Reverted(_)
     ));
+    script.exhausted();
+}
+
+#[test]
+fn finality_does_not_pass_the_tip() {
+    let script = Script::new([Reply::ok(
+        "eth_getBlockByNumber",
+        block(20, 0xcc, 0xbb, vec![], json!([])),
+    )
+    .expecting(json!(["finalized", false]))]);
+    let chain = connect(&script, &config());
+
+    assert!(block_on(chain.finality(Tips { position: 16 })).is_err());
     script.exhausted();
 }
 
@@ -789,6 +990,11 @@ fn the_settings_batch_is_the_indexers_step() {
         Reply::ok("eth_blockNumber", json!("0x10")),
         Reply::ok(
             "eth_getBlockByNumber",
+            block(12, 0xcc, 0xbb, vec![], json!([])),
+        )
+        .expecting(json!(["finalized", false])),
+        Reply::ok(
+            "eth_getBlockByNumber",
             block(13, 0xdd, 0xcc, vec![], json!([])),
         )
         .expecting(json!(["0xd", true])),
@@ -822,9 +1028,44 @@ fn a_network_builds_with_its_node_down_and_asks_it_nothing() {
     script.exhausted();
 }
 
-/// The tip at 16: confirmed through 12 ([`config`]).
-fn confirmed_at_12() -> [Reply; 1] {
-    [Reply::ok("eth_blockNumber", json!("0x10"))]
+/// A tip at 20 with a finalized block at 12, behind the depth estimate of 16.
+fn confirmed_at_12() -> [Reply; 2] {
+    [
+        Reply::ok("eth_blockNumber", json!("0x14")),
+        Reply::ok(
+            "eth_getBlockByNumber",
+            block(12, 0xcc, 0xbb, vec![], json!([])),
+        )
+        .expecting(json!(["finalized", false])),
+    ]
+}
+
+#[test]
+fn each_balance_and_receipt_shares_one_request_with_its_block_proof() {
+    let script = Script::new(confirmed_at_12());
+    let node = Faults::new(script.clone());
+    let switch = node.switch();
+    let config = config();
+    let rpc = Client::new(Arc::new(node), config.native());
+    let chain = Factory::from(config).chain(&rpc);
+
+    // Even the first read on an unchanged node must reject the wrong hash.
+    script.push([Reply::ok("eth_getBalance", json!("0x1")), proof(12, 0xdd)]);
+    let balance = block_on(chain.balance(&address(1), &Asset::native(network()), 12));
+    assert!(balance.is_err());
+    // Tip, finalized tag, then the balance and proof together.
+    assert_eq!(switch.requests(), 3);
+
+    script.push(confirmed_at_12());
+    script.push([
+        proof(12, 0xcc),
+        Reply::ok("eth_getTransactionReceipt", Value::Null),
+        proof(12, 0xcc),
+    ]);
+    let id = TransactionId::new(network(), hash(0xab));
+    assert!(block_on(chain.confirm(&id, 12)).unwrap().is_some());
+    assert_eq!(switch.requests(), 6);
+    script.exhausted();
 }
 
 #[test]
@@ -840,7 +1081,9 @@ fn a_balance_is_read_at_the_finalized_block() {
     script
         .push([Reply::ok("eth_getBalance", json!("0xde0b6b3a7640000"))
             .expecting(json!([owner, "0xc"]))]);
+    script.push([proof(12, 0xcc)]);
     script.push(confirmed_at_12());
+    script.push([proof(12, 0xcc)]);
     script.push([Reply::ok(
         "eth_call",
         json!("0x00000000000000000000000000000000000000000000000000000000004c4b40"),
@@ -850,6 +1093,7 @@ fn a_balance_is_read_at_the_finalized_block() {
         "0xc",
     ]))]);
 
+    script.push([proof(12, 0xcc)]);
     let native = block_on(chain.balance(&address(0xb1), &Asset::native(network()), 5));
     let token = block_on(chain.balance(&address(0xb1), &usdc, 12));
 
@@ -891,14 +1135,20 @@ fn a_transaction_is_confirmed_by_its_receipt_at_the_finalized_block() {
     // Mined at 10, final through 12, succeeded or reverted; at 14 (reverted),
     // not final yet; not mined.
     let mined = |block: &str, status: &str| json!({ "blockNumber": block, "status": status });
-    for (mined, found, reverted) in [
+    for (index, (mined, found, reverted)) in [
         (mined("0xa", "0x1"), Some(10), false),
         (mined("0xa", "0x0"), Some(10), true),
         (mined("0xe", "0x0"), None, false),
         (Value::Null, None, false),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         script.push(confirmed_at_12());
-        script.push([receipt(mined)]);
+        if index > 0 {
+            script.push([proof(12, 0xcc)]);
+        }
+        script.push([receipt(mined), proof(12, 0xcc)]);
         let confirmed = block_on(chain.confirm(&id, 12)).unwrap();
         assert_eq!(
             confirmed,
@@ -911,6 +1161,7 @@ fn a_transaction_is_confirmed_by_its_receipt_at_the_finalized_block() {
     }
     // Not finalized through 13 yet: no receipt asked.
     script.push(confirmed_at_12());
+    script.push([proof(12, 0xcc)]);
     assert_eq!(block_on(chain.confirm(&id, 13)).unwrap(), None);
     script.exhausted();
 }

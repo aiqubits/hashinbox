@@ -122,7 +122,7 @@ struct CreateRequest {
     testnet: bool,
     /// The chain's block (slot) time, in milliseconds.
     block_time_ms: u64,
-    /// Positions below the tip before a block counts as confirmed.
+    /// Depth used when the chain falls back to confirmations.
     confirmations: u64,
     native: NativeAsset,
 }

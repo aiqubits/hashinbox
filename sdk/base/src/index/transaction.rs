@@ -32,8 +32,8 @@ pub struct TransactionIndex {
     pub reverted: bool,
     /// How far it has read.
     pub progress: Progress,
-    /// Its network's confirmed position, as the indexer last read the tip
-    /// ([`crate::Tips::confirmed`]): filled in by a store when it reads the index;
+    /// Its network's final position, as the indexer last read the tip: filled
+    /// in by a store when it reads the index;
     /// `None` while unknown.
     pub confirmed: Option<u64>,
 }

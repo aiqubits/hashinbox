@@ -24,7 +24,7 @@ use crate::{
     db::Db,
     models::{
         EndpointFailure, Endpoints, Network, Route, Routes, RpcEndpoints, endpoint,
-        endpoint_failure, endpoint_route, network,
+        endpoint_failure, endpoint_route, network, network_index,
     },
 };
 
@@ -38,14 +38,22 @@ pub(crate) struct Networks {
 }
 
 impl Networks {
-    /// The networks read on `conn` with their assets, nodes, routes and
-    /// index: one read; the transports built count their nodes in `db`.
+    /// Called once before workers and the API start. A stored height alone
+    /// cannot authorize a payment until the node verifies finality again.
     ///
     /// # Errors
     ///
-    /// The read.
-    pub(crate) async fn new(conn: &mut Conn, db: Db) -> error::Result<Self> {
-        let networks = network::db::find_all(conn).await?;
+    /// Clearing unverified heights or loading the stored networks fails.
+    pub(crate) async fn start(
+        conn: &mut Conn,
+        db: Db,
+        protocol_finality: &[base::Chain],
+    ) -> error::Result<Self> {
+        let networks = dsql::begin(conn, async |tx| {
+            network_index::db::prepare(tx, protocol_finality).await?;
+            network::db::find_all(tx).await
+        })
+        .await?;
         Ok(Self { networks, db })
     }
 

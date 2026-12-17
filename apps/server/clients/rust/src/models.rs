@@ -133,7 +133,7 @@ pub struct ConfiguredNetwork {
     /// The chain's own id of the network (Ethereum chain id, Solana genesis
     /// hash); always present, null where the name is enough.
     pub chain_id: Option<String>,
-    /// Positions below the tip before a block counts as confirmed.
+    /// Depth used when the chain falls back to confirmations.
     pub confirmations: i64,
     /// Whether the server starts indexing it.
     pub enabled: bool,
@@ -1014,8 +1014,7 @@ pub struct NetworkIndexing {
     pub blocks: i64,
     /// Unix ms of the indexer's last read whose tip moved; always present.
     pub checked_at: Option<i64>,
-    /// `tip - confirmations` (saturating), written with it; always present,
-    /// null with it.
+    /// The chain's final position, null until known even when a tip is available.
     pub confirmed: Option<i64>,
     /// Failed steps.
     pub failures: i64,
@@ -1079,7 +1078,7 @@ pub struct NewNetwork {
     /// Bitcoin, which the name identifies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chain_id: Option<String>,
-    /// Positions below the tip before a block counts as confirmed.
+    /// Depth used when the chain falls back to confirmations.
     pub confirmations: i64,
     pub native: NativeAsset,
     /// The network's name: 1 to 64 of `a-z`, `0-9` and `-` (`my-devnet`).
@@ -1456,7 +1455,7 @@ pub struct StoredNetwork {
     /// The chain's own id of the network (Ethereum chain id, Solana genesis
     /// hash); always present, null where the name is enough.
     pub chain_id: Option<String>,
-    /// Positions below the tip before a block counts as confirmed.
+    /// Depth used when the chain falls back to confirmations.
     pub confirmations: i64,
     /// Whether the server starts indexing it.
     pub enabled: bool,

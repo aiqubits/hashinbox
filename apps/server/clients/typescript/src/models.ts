@@ -100,7 +100,7 @@ export interface ConfiguredNetwork {
    * hash); always present, null where the name is enough.
    */
   chain_id: string | null;
-  /** Positions below the tip before a block counts as confirmed. */
+  /** Depth used when the chain falls back to confirmations. */
   confirmations: number;
   /** Whether the server starts indexing it. */
   enabled: boolean;
@@ -825,10 +825,7 @@ export interface NetworkIndexing {
   blocks: number;
   /** Unix ms of the indexer's last read whose tip moved; always present. */
   checked_at: number | null;
-  /**
-   * `tip - confirmations` (saturating), written with it; always present,
-   * null with it.
-   */
+  /** The chain's final position, null until known even when a tip is available. */
   confirmed: number | null;
   /** Failed steps. */
   failures: number;
@@ -894,7 +891,7 @@ export interface NewNetwork {
    * Bitcoin, which the name identifies.
    */
   chain_id?: string | null;
-  /** Positions below the tip before a block counts as confirmed. */
+  /** Depth used when the chain falls back to confirmations. */
   confirmations: number;
   native: NativeAsset;
   /**
@@ -1214,7 +1211,7 @@ export interface StoredNetwork {
    * hash); always present, null where the name is enough.
    */
   chain_id: string | null;
-  /** Positions below the tip before a block counts as confirmed. */
+  /** Depth used when the chain falls back to confirmations. */
   confirmations: number;
   /** Whether the server starts indexing it. */
   enabled: boolean;

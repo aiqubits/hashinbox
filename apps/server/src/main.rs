@@ -31,6 +31,9 @@ use tasks::Executor;
 use tracing::instrument::WithSubscriber as _;
 use usecase::{market, workers};
 
+/// These networks need a fresh node check before publishing a final height.
+const PROTOCOL_FINALITY: [base::Chain; 2] = [chain_ethereum::CHAIN_NAME, chain_bnb::CHAIN_NAME];
+
 /// How often due jobs are looked for without a write.
 const TICK: Duration = Duration::from_secs(1);
 
@@ -89,7 +92,7 @@ async fn main() -> Result<(), AnyError> {
                 Ok(Arc::new(chain_tron::Rest::new(url, endpoint)?))
             }),
     );
-    usecase::Networks::new(&mut *db.conn().await?, db.clone())
+    usecase::Networks::start(&mut *db.conn().await?, db.clone(), &PROTOCOL_FINALITY)
         .await?
         .register(&chains, &container);
     // Whether a user exists, once `--config` has seeded an empty file:
