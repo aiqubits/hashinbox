@@ -25,7 +25,7 @@ use super::{FOREVER, TIMEOUT, trigger};
 use crate::{
     db::Db,
     models::{Network, block, int, log, network, task},
-    usecase::{Transport, network_label},
+    usecase::Transport,
 };
 
 /// The job kind.
@@ -78,13 +78,7 @@ impl Prune {
             let Some(line) = self.line(&network) else {
                 continue;
             };
-            let (network, line) = (network.key(), int(line)?);
-            dsql::begin(conn, async |tx| {
-                // Else it misses a leg being written, gone with its block.
-                dsql::lock(tx, "network", &network_label(&network)).await?;
-                block::db::delete_unused_below(tx, &network, line).await
-            })
-            .await?;
+            block::db::delete_unused_below(conn, &network.key(), int(line)?).await?;
         }
         Ok(())
     }

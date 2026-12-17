@@ -106,12 +106,6 @@ pub(crate) fn placeholders(sql: String) -> String {
     sql
 }
 
-/// Nothing to take: a write transaction holds the whole file already
-/// ([`WRITE`]).
-pub(crate) async fn lock(_conn: &mut Conn, _key: &str) -> QueryResult<()> {
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

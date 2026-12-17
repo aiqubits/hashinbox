@@ -27,7 +27,7 @@ use crate::{
         wallet::WalletId,
         wallet_index::{self, IndexState, WalletIndex},
     },
-    usecase::{network_label, wallets},
+    usecase::wallets,
 };
 
 pub(super) fn routes() -> OpenApiRouter<Arc<AppState>> {
@@ -217,17 +217,9 @@ async fn remove(
 ) -> Result<StatusCode, Error> {
     scope::require!(session, "com.hashinbox.wallets[{id}].indexes", id = path.id);
     // The index and its progress.
-    let (address, index) = wallets::index_id(&state.container, &path.wallet()?, &path.asset)?;
-    let wallet = WalletId::of(&address)?;
+    let (_, index) = wallets::index_id(&state.container, &path.wallet()?, &path.asset)?;
     let removed = dsql::with_conn(&state.db, async |c| {
-        dsql::begin(c, async |tx| {
-            // Its legs go with it: not while a block or a payment writes them.
-            // Both: a payment takes only its wallet's.
-            dsql::lock(tx, "network", &network_label(&address.network)).await?;
-            dsql::lock(tx, "wallet", wallet.as_ref()).await?;
-            wallet_index::db::delete(tx, &index).await
-        })
-        .await
+        wallet_index::db::delete(c, &index).await
     });
     ensure!(removed.await? != 0, NotFound, "no such index");
     Ok(StatusCode::NO_CONTENT)

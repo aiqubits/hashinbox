@@ -3,10 +3,9 @@
 
 use std::time::Duration;
 
-use diesel::{ConnectionError, ConnectionResult, QueryResult, sql_types::Text};
+use diesel::{ConnectionError, ConnectionResult, QueryResult};
 use diesel_async::{
-    AnsiTransactionManager, RunQueryDsl as _, SimpleAsyncConnection as _,
-    pooled_connection::SetupCallback,
+    AnsiTransactionManager, SimpleAsyncConnection as _, pooled_connection::SetupCallback,
 };
 use error::Wrap as _;
 use rustls_platform_verifier::BuilderVerifierExt as _;
@@ -89,18 +88,6 @@ async fn connect(url: String, busy: Duration, tls: MakeRustlsConnect) -> Connect
 /// Starts a transaction on `conn` with `sql`.
 pub(crate) async fn start(conn: &mut Conn, sql: &'static str) -> QueryResult<()> {
     AnsiTransactionManager::begin_transaction_sql(conn, sql).await
-}
-
-/// Takes the advisory lock of `key` in the current schema, held until the
-/// transaction ends.
-pub(crate) async fn lock(conn: &mut Conn, key: &str) -> QueryResult<()> {
-    diesel::sql_query(
-        "SELECT pg_advisory_xact_lock(hashtextextended(current_schema() || '.' || $1, 0))",
-    )
-    .bind::<Text, _>(key)
-    .execute(conn)
-    .await
-    .map(drop)
 }
 
 /// `sql` with its `?` (by order) and `?1` (by number) as `$1`.

@@ -290,63 +290,6 @@ async fn commits_and_rollbacks_are_visible_from_another_connection() {
 }
 
 #[tokio::test]
-async fn a_lock_waits_for_the_one_before_it() {
-    database(2, async |db| {
-        let (mut first, mut second) = (db.conn().await, db.conn().await);
-        let before = number(&mut first).await?;
-        // Each reads, waits, then writes what it read plus one: side by side,
-        // one of the two would be lost.
-        let add = async |conn: &mut Conn| {
-            dsql::begin(conn, async |tx| {
-                dsql::lock(tx, "entry", "1").await?;
-                let read = number(tx).await?;
-                tokio::time::sleep(Duration::from_millis(200)).await;
-                set_number(tx, read + 1).await
-            })
-            .await
-        };
-        let (one, other) = tokio::join!(add(&mut first), add(&mut second));
-        one.and(other)?;
-        assert_eq!(number(&mut first).await?, before + 2);
-        Ok(())
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn a_lock_outside_a_transaction_is_refused() {
-    database(1, async |db| {
-        let mut conn = db.conn().await;
-        let locked = dsql::lock(&mut conn, "entry", "1").await;
-        assert!(matches!(locked, Err(Error::NotInTransaction)));
-        Ok(())
-    })
-    .await;
-}
-
-#[cfg(feature = "pg")]
-#[tokio::test]
-async fn a_lock_stops_only_its_own_resource() {
-    database(2, async |db| {
-        let (mut first, mut second) = (db.conn().await, db.conn().await);
-        second.batch_execute("SET lock_timeout = 100").await?;
-        dsql::begin(&mut first, async |tx| {
-            dsql::lock(tx, "entry", "1").await?;
-            dsql::begin(&mut second, async |tx| {
-                dsql::lock(tx, "entry", "2").await?;
-                set_number(tx, 20).await
-            })
-            .await?;
-            let same = dsql::begin(&mut second, async |tx| dsql::lock(tx, "entry", "1").await);
-            assert!(same.await.is_err(), "held by the first");
-            Ok(())
-        })
-        .await
-    })
-    .await;
-}
-
-#[tokio::test]
 async fn nested_calls_belong_to_the_outer_transaction() {
     database(2, async |db| {
         let mut conn = db.conn().await;

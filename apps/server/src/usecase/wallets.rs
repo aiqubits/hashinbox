@@ -11,7 +11,7 @@ use tasks::Worker as _;
 use error::{Error, ResultExt as _, bail, ensure};
 
 use super::{
-    Transport, network_label,
+    Transport,
     tasks::Queue,
     workers::broadcast::{Broadcast, SendIntent},
 };
@@ -120,7 +120,6 @@ pub(crate) async fn set_tag(
 ) -> Result<(), Error> {
     let id = WalletId::of(&container.parse(id)?)?;
     let changed = dsql::begin(conn, async |tx| {
-        dsql::lock(tx, "wallet", id.as_ref()).await?;
         wallet::db::update_tag(tx, &id, &tag, add).await
     })
     .await?
@@ -214,7 +213,6 @@ pub(crate) async fn reconcile(
     };
     let (confirmed, below) = (int(confirmed)?, int(line.saturating_sub(1))?);
     let (changed, found) = dsql::begin(conn, async |tx| {
-        dsql::lock(tx, "network", &network_label(&address.network)).await?;
         let changed = wallet_index::db::reconcile(tx, &index, below).await?;
         if changed > 0 {
             leg::db::delete_above(tx, &index, confirmed).await?;

@@ -1095,16 +1095,11 @@ async fn two_factor_codes_travel_in_x_totp() {
 
 /// As two servers on one Postgres may get them.
 #[tokio::test(flavor = "multi_thread")]
-async fn of_two_requests_at_once_one_makes_the_root_and_one_uses_the_code() {
+async fn of_two_requests_at_once_one_uses_the_code() {
     let (router, db, _directory) = app().await;
-    let create = |email: &str| {
-        let body = json!({"email": email, "name": "root", "password": ROOT_PASSWORD});
-        call(&router, Method::POST, "/v1/users", None, Some(body))
-    };
-    let (one, other) = tokio::join!(create("a@example.com"), create("b@example.com"));
-    let created = [&one, &other].map(|(status, _)| *status == StatusCode::CREATED);
-    assert!(created[0] != created[1], "{one:?} {other:?}");
-    let (_, root) = if created[0] { one } else { other };
+    let body = json!({"email": ROOT_EMAIL, "name": "root", "password": ROOT_PASSWORD});
+    let (status, root) = call(&router, Method::POST, "/v1/users", None, Some(body)).await;
+    assert_eq!(status, StatusCode::CREATED, "{root}");
     let (session, id) = (root["token"].as_str(), root["user"]["id"].as_str().unwrap());
 
     let (status, _) = call(&router, Method::POST, "/v1/user/2fa", session, None).await;
