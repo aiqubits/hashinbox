@@ -143,6 +143,7 @@ impl WalletIndexStore for Stores {
         let mut conn = self.db.conn().await?;
         dsql::begin(&mut conn, async |tx| {
             let id = WalletIndexId::of(&index.address, &index.asset)?;
+            // Both: a payment takes only its wallet's.
             dsql::lock(tx, "network", &network_label(&index.address.network)).await?;
             dsql::lock(tx, "wallet", id.wallet.as_ref()).await?;
             if let Some(at) = index.progress.indexed_at {

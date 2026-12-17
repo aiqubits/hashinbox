@@ -28,7 +28,11 @@ use super::support::{
     db::seeded,
     scripted::{Script, container, limited, network},
 };
-use crate::{api, api::AppState};
+use crate::{
+    api,
+    api::AppState,
+    models::wallet::{self, Wallet},
+};
 
 /// The raw body of `GET uri`.
 async fn text(router: &Router, uri: &str) -> (StatusCode, String) {
@@ -685,6 +689,19 @@ async fn a_wallet_is_generated_imported_or_watched_then_indexed() {
     }
     let (_, bob) = create(json!({ "address": "bob", "external_id": "cus-3" })).await;
     assert_eq!(bob["external_id"], "cus-3", "{bob}");
+    // Another one still being written: waited for, then as if kept before.
+    let mut hank = Wallet::from_address(&base::Address::new(network(), "hank")).unwrap();
+    hank.external_id = Some("cus-4".to_owned());
+    let mut conn = db.conn().await.unwrap();
+    let late = dsql::begin(&mut conn, async |tx| {
+        wallet::db::insert(tx, &hank).await?;
+        let late = json!({ "address": "hank", "external_id": "cus-5" });
+        let late = tokio::spawn(create(late));
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        Ok::<_, diesel::result::Error>(late)
+    });
+    let (status, error) = late.await.unwrap().await.unwrap();
+    assert_eq!(status, StatusCode::CONFLICT, "{error}");
     for external_id in [String::new(), "  ".to_owned(), "x".repeat(129)] {
         let (status, error) =
             create(json!({ "address": "gina", "external_id": external_id })).await;
@@ -1010,21 +1027,20 @@ async fn a_count_compares_with_a_whole_number_and_a_put_keeps_enabled() {
     assert_eq!(body["enabled"], json!(false), "{body}");
 
     // A pause that lands while a PUT without `enabled` is in flight stays:
-    // the PUT reads and writes in one transaction, after the pause.
+    // the PUT does not write what it was not given.
     let mut on = definition.clone();
     on["enabled"] = json!(true);
     let (status, _) = call(&router, Method::PUT, "/v1/triggers/fine", Some(on)).await;
     assert_eq!(status, StatusCode::OK);
     let mut conn = other.conn().await.unwrap();
     let put = dsql::begin(&mut conn, async |tx| {
-        dsql::lock(tx, "trigger", "fine").await?;
+        tx.batch_execute(r#"UPDATE "trigger" SET enabled = FALSE WHERE id = 'fine'"#)
+            .await?;
         let put = tokio::spawn({
             let router = router.clone();
             async move { call(&router, Method::PUT, "/v1/triggers/fine", Some(definition)).await }
         });
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-        tx.batch_execute(r#"UPDATE "trigger" SET enabled = FALSE WHERE id = 'fine'"#)
-            .await?;
         Ok::<_, diesel::result::Error>(put)
     })
     .await

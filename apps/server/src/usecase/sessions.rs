@@ -161,10 +161,8 @@ pub(crate) async fn login(db: &Db, login: Login) -> Result<(String, Claimed, Use
         None => user.scopes.clone(),
     };
     let (id, at) = (&user.id, now());
-    let second = async |tx: &mut Conn| {
-        // A code sent twice at once is used once.
-        dsql::lock(tx, "user", id).await?;
-        let row = user_2fa::db::get(tx, id).await.optional()?;
+    let second = async |c: &mut Conn| {
+        let row = user_2fa::db::get(c, id).await.optional()?;
         let Some(row) = row.filter(|row| row.confirmed_at.is_some()) else {
             return Ok::<_, Error>(false);
         };
@@ -175,18 +173,21 @@ pub(crate) async fn login(db: &Db, login: Login) -> Result<(String, Claimed, Use
                 "{TOTP_REQUIRED}"
             );
         };
-        let Some(step) = row.step_of(&code, at) else {
+        let used = match row.step_of(&code, at) {
+            Some(step) => user_2fa::db::use_step(c, &row, step, at).await?,
+            None => 0,
+        };
+        if used == 0 {
             tracing::info!(target: events::AUTH_LOGIN_FAILED, email, method = method.name());
             bail!(
                 Unauthenticated,
                 reason = reason::WRONG_CREDENTIALS,
                 "email, password, passphrase or code is wrong"
             );
-        };
-        user_2fa::db::use_step(tx, id, step, at).await?;
+        }
         Ok(true)
     };
-    let coded = dsql::with_conn(db, async |c| dsql::begin(c, second).await).await?;
+    let coded = dsql::with_conn(db, second).await?;
     tracing::info!(target: events::AUTH_LOGIN_OK, email, user = user.id, method = method.name());
     let amr = [Some(method), coded.then_some(Amr::Otp)]
         .into_iter()

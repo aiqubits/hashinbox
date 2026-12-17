@@ -222,6 +222,7 @@ async fn remove(
     let removed = dsql::with_conn(&state.db, async |c| {
         dsql::begin(c, async |tx| {
             // Its legs go with it: not while a block or a payment writes them.
+            // Both: a payment takes only its wallet's.
             dsql::lock(tx, "network", &network_label(&address.network)).await?;
             dsql::lock(tx, "wallet", wallet.as_ref()).await?;
             wallet_index::db::delete(tx, &index).await

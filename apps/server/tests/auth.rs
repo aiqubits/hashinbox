@@ -1118,6 +1118,26 @@ async fn of_two_requests_at_once_one_makes_the_root_and_one_uses_the_code() {
     let (one, other) = tokio::join!(confirm(), confirm());
     let used = [&one, &other].map(|(status, ..)| *status == StatusCode::NO_CONTENT);
     assert!(used[0] != used[1], "{one:?} {other:?}");
+
+    // A login's code still being used by another: waited for, then refused.
+    let mut conn = db.conn().await.unwrap();
+    let row = user_2fa::db::get(&mut conn, id).await.unwrap();
+    let next = row.last_step.unwrap() + 1;
+    let code = totp::code(&row.secret, next);
+    let email = root["user"]["email"].clone();
+    let late = dsql::begin(&mut conn, async |tx| {
+        assert_eq!(user_2fa::db::use_step(tx, &row, next, 0).await?, 1);
+        let router = router.clone();
+        let late = tokio::spawn(async move {
+            let body = json!({"email": email, "password": ROOT_PASSWORD});
+            let at = (Method::POST, "/v1/session");
+            call_totp(&router, at, None, Some(&code), Some(body)).await
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        Ok::<_, diesel::result::Error>(late)
+    });
+    let (status, _, refused) = late.await.unwrap().await.unwrap();
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{refused}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
