@@ -455,6 +455,17 @@ CREATE TABLE market_candle_1h (
 -- Every market's candles of an hour (and asset): one seek.
 CREATE INDEX market_candle_1h_start ON market_candle_1h (start, asset);
 
+-- A finalized block can be seen before the first index step. Keep its
+-- identity across restarts without publishing a tip or indexing progress.
+CREATE TABLE network_finality (
+    chain    TEXT    NOT NULL,
+    network  TEXT    NOT NULL,
+    position INTEGER NOT NULL,
+    hash     BLOB    NOT NULL,
+    PRIMARY KEY (chain, network),
+    FOREIGN KEY (chain, network) REFERENCES network (chain, network)
+);
+
 -- What each network's indexer last wrote, written the first time its tip is
 -- known (no row: no tip yet; the server indexes every `enabled` network):
 -- `tip`, the node's newest block; `confirmed`, the chain's final position

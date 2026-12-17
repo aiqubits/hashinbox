@@ -6,11 +6,30 @@ use error::ResultExt as _;
 use base::{BlockHeader, BlockStore, Blocks, Kept, Network};
 
 use super::Stores;
-use crate::models::{block, int};
+use crate::models::{block, int, network_finality};
 use crate::usecase::blocks;
 
 #[async_trait::async_trait]
 impl BlockStore for Stores {
+    async fn finalized(&self, network: &Network) -> error::Result<Option<base::FinalizedBlock>> {
+        dsql::with_conn(&self.db, async |c| {
+            network_finality::db::get(c, network).await
+        })
+        .await
+    }
+
+    async fn finalize(
+        &self,
+        network: &Network,
+        previous: Option<&base::FinalizedBlock>,
+        next: &base::FinalizedBlock,
+    ) -> error::Result<()> {
+        dsql::with_conn(&self.db, async |c| {
+            network_finality::db::advance(c, network, previous, next).await
+        })
+        .await
+    }
+
     /// One write ([`blocks::keep`]); once it commits, each block is logged
     /// as `index.block.unmatched` (debug) or `index.block.matched` (info)
     /// (`position transactions matched legs`), each leg kept as `index.leg`

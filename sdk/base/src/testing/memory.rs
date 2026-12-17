@@ -24,6 +24,7 @@ pub struct Memory(Mutex<State>);
 
 #[derive(Default)]
 struct State {
+    finalized: BTreeMap<Network, crate::FinalizedBlock>,
     blocks: BTreeMap<Network, BTreeMap<u64, BlockHeader>>,
     wallet_indexes: Vec<WalletIndex>,
     transaction_indexes: Vec<TransactionIndex>,
@@ -127,6 +128,26 @@ fn rewound(indexed_at: Option<u64>, from: u64, start: u64) -> Option<u64> {
 
 #[async_trait::async_trait]
 impl BlockStore for Memory {
+    async fn finalized(&self, network: &Network) -> Result<Option<crate::FinalizedBlock>> {
+        Ok(self.state().finalized.get(network).cloned())
+    }
+
+    async fn finalize(
+        &self,
+        network: &Network,
+        previous: Option<&crate::FinalizedBlock>,
+        next: &crate::FinalizedBlock,
+    ) -> Result<()> {
+        let mut state = self.state();
+        let current = state.finalized.get(network);
+        if current == Some(next) {
+            return Ok(());
+        }
+        error::ensure!(current == previous, Aborted, "finalized block changed");
+        state.finalized.insert(network.clone(), next.clone());
+        Ok(())
+    }
+
     async fn insert(&self, run: &Blocks) -> Result<Kept> {
         let mut state = self.state();
         let state = &mut *state;

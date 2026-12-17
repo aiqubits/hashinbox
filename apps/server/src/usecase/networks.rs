@@ -24,7 +24,7 @@ use crate::{
     db::Db,
     models::{
         EndpointFailure, Endpoints, Network, Route, Routes, RpcEndpoints, endpoint,
-        endpoint_failure, endpoint_route, network, network_index,
+        endpoint_failure, endpoint_route, network, network_finality, network_index,
     },
 };
 
@@ -51,6 +51,7 @@ impl Networks {
     ) -> error::Result<Self> {
         let networks = dsql::begin(conn, async |tx| {
             network_index::db::prepare(tx, protocol_finality).await?;
+            network_finality::db::prepare(tx).await?;
             network::db::find_all(tx).await
         })
         .await?;

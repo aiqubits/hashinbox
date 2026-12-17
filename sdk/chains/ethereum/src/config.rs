@@ -349,7 +349,11 @@ impl base::ServiceFactory for Factory {
     fn service(&self, storage: &Storage, client: Arc<dyn ::rpc::Client>) -> error::Result<Service> {
         let config = &self.config;
         config.validate()?;
-        let rpc = Client::new(Arc::clone(&client), config.native());
+        let checkpoints = crate::finality::Checkpoints::Stored {
+            network: (&config.native()).into(),
+            blocks: Arc::clone(&storage.blocks),
+        };
+        let rpc = Client::with_checkpoints(Arc::clone(&client), config.native(), checkpoints);
         let chain = Arc::new(self.chain(&rpc));
         let wallets = WalletIndexer::new(
             Arc::clone(&storage.indexes),

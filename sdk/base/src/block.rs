@@ -234,6 +234,15 @@ impl Tips {
     }
 }
 
+/// A protocol-finalized block, identified across node changes and restarts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FinalizedBlock {
+    /// The block's native coordinate.
+    pub position: u64,
+    /// The block's canonical hash.
+    pub hash: Hash,
+}
+
 /// Where a chain's reading starts and an index's gaps close: its own rule,
 /// from its config ([`Chained::line`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -560,6 +569,26 @@ async fn produced<C: Dated + ?Sized>(chain: &C, start: u64, end: u64) -> Result<
 ///   last kept block.
 #[async_trait::async_trait]
 pub trait Store: Send + Sync {
+    /// The last protocol-finalized block, independent of prunable history.
+    ///
+    /// # Errors
+    ///
+    /// When the store cannot read it.
+    async fn finalized(&self, network: &Network) -> Result<Option<FinalizedBlock>>;
+
+    /// Advance from the exact block the caller verified, before using `next`.
+    /// A concurrent write of the same `next` also counts as success.
+    ///
+    /// # Errors
+    ///
+    /// When another caller changed the block or the write fails.
+    async fn finalize(
+        &self,
+        network: &Network,
+        previous: Option<&FinalizedBlock>,
+        next: &FinalizedBlock,
+    ) -> Result<()>;
+
     /// Keeps `blocks` (one network, linked, as the chain parsed them, every
     /// address unfiltered), in one atomic write that:
     ///
@@ -669,6 +698,19 @@ impl<S: Store> Notifying<S> {
 
 #[async_trait::async_trait]
 impl<S: Store> Store for Notifying<S> {
+    async fn finalized(&self, network: &Network) -> Result<Option<FinalizedBlock>> {
+        self.inner.finalized(network).await
+    }
+
+    async fn finalize(
+        &self,
+        network: &Network,
+        previous: Option<&FinalizedBlock>,
+        next: &FinalizedBlock,
+    ) -> Result<()> {
+        self.inner.finalize(network, previous, next).await
+    }
+
     async fn insert(&self, blocks: &Blocks) -> Result<Kept> {
         let kept = self.inner.insert(blocks).await?;
         let listeners = self

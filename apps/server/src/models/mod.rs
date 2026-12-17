@@ -65,6 +65,7 @@ pub(crate) mod market_candle_1h;
 pub(crate) mod market_quote;
 pub(crate) mod network;
 pub(crate) mod network_asset;
+pub(crate) mod network_finality;
 pub(crate) mod network_index;
 pub(crate) mod schema;
 pub(crate) mod session;

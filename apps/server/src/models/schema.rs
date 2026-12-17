@@ -116,6 +116,15 @@ diesel::table! {
 }
 
 diesel::table! {
+    network_finality (chain, network) {
+        chain -> Text,
+        network -> Text,
+        position -> BigInt,
+        hash -> Binary,
+    }
+}
+
+diesel::table! {
     network_index (chain, network) {
         chain -> Text,
         network -> Text,
@@ -416,6 +425,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     block,
     transactions,
     transaction_index,
+    network_finality,
     network_index,
     leg,
     wallet,

@@ -10,6 +10,7 @@ mod erc20;
 mod fee;
 mod fee_estimator;
 mod fee_rate;
+mod finality;
 mod key;
 mod network;
 mod rpc;
