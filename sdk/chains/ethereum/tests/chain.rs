@@ -310,6 +310,54 @@ fn blocks_are_fetched_in_batches_and_must_link() {
 }
 
 #[test]
+fn a_wrong_receipt_aborts_a_normal_block_fetch() {
+    let to = account(2);
+    let txs = vec![transaction(0, 1, &to, 1), transaction(1, 1, &to, 1)];
+    let wire = block(HEIGHT, OWN, 4, txs, json!([]));
+    let mut config = config();
+    config.tokens.clear();
+    for (field, wrong) in [
+        ("blockHash", hash(0xbb)),
+        ("blockNumber", "0x6".to_owned()),
+        ("transactionHash", hash(0x100)),
+        ("transactionIndex", "0x0".to_owned()),
+    ] {
+        let mut other = receipt(1, 1, &to, 0, vec![]);
+        other[field] = json!(wrong);
+        let replies = json!([receipt(0, 1, &to, 1, vec![]), other]);
+        let script = Script::new([
+            Reply::ok("eth_getBlockByNumber", wire.clone()),
+            Reply::ok("eth_getBlockReceipts", replies),
+        ]);
+        let chain = connect(&script, &config);
+        let error = block_on(chain.blocks(HEIGHT, HEIGHT)).unwrap_err();
+        assert_eq!(error.kind, error::Kind::Aborted, "{field}");
+        script.exhausted();
+    }
+}
+
+#[test]
+fn individual_receipts_are_checked_even_after_a_null() {
+    let to = account(2);
+    let txs = vec![transaction(0, 1, &to, 1), transaction(1, 1, &to, 1)];
+    let mut other = receipt(1, 1, &to, 1, vec![]);
+    other["blockHash"] = json!(hash(0xbb));
+    let script = Script::new([
+        Reply::ok(
+            "eth_getBlockByNumber",
+            block(HEIGHT, OWN, 4, txs, json!([])),
+        ),
+        Reply::failure("eth_getBlockReceipts", -32_601, "unsupported"),
+        Reply::ok("eth_getTransactionReceipt", Value::Null),
+        Reply::ok("eth_getTransactionReceipt", other),
+    ]);
+    let chain = connect(&script, &config());
+    let error = block_on(chain.blocks(HEIGHT, HEIGHT)).unwrap_err();
+    assert_eq!(error.kind, error::Kind::Aborted);
+    script.exhausted();
+}
+
+#[test]
 fn receipts_fall_back_to_one_call_per_transaction() {
     let script = Script::new([]);
     let chain = connect(&script, &config());
@@ -352,6 +400,9 @@ fn a_refused_log_range_is_halved_and_logs_must_be_of_the_fetched_blocks() {
     let script = Script::new([]);
     let chain = connect(&script, &config());
     let blocks = |sixth: u64| {
+        let mut mined = receipt(0, 0xc, TOKEN, 1, vec![]);
+        mined["blockNumber"] = json!("0x6");
+        mined["blockHash"] = json!(hash(sixth));
         [
             Reply::ok(
                 "eth_getBlockByNumber",
@@ -367,11 +418,7 @@ fn a_refused_log_range_is_halved_and_logs_must_be_of_the_fetched_blocks() {
                     json!([]),
                 ),
             ),
-            Reply::ok(
-                "eth_getBlockReceipts",
-                json!([receipt(0, 0xc, TOKEN, 1, vec![])]),
-            )
-            .expecting(json!([hash(sixth)])),
+            Reply::ok("eth_getBlockReceipts", json!([mined])).expecting(json!([hash(sixth)])),
         ]
     };
     let mut moved = log(0, TOKEN, &account(0xc), &account(0xd), 7, 0);

@@ -621,6 +621,31 @@ fn listed(wire: &WireBlock) -> &[Value] {
     wire.transactions.as_transactions().unwrap_or_default()
 }
 
+/// A transaction can be mined again on a different fork. Check the block
+/// as well as the transaction before using the receipt's status and fee.
+trait WireBlockExt {
+    fn check_receipt(&self, index: usize, receipt: &Value) -> error::Result<()>;
+}
+
+impl WireBlockExt for WireBlock {
+    fn check_receipt(&self, index: usize, receipt: &Value) -> error::Result<()> {
+        let height = self.number();
+        let expected = listed(self)
+            .get(index)
+            .and_then(|tx| B256::deserialize(&tx["hash"]).ok());
+        ensure!(
+            B256::deserialize(&receipt["blockHash"]).ok() == Some(self.header.hash)
+                && U64::deserialize(&receipt["blockNumber"]).ok() == Some(U64::from(height))
+                && U64::deserialize(&receipt["transactionIndex"]).ok() == Some(U64::from(index))
+                && B256::deserialize(&receipt["transactionHash"])
+                    .is_ok_and(|hash| Some(hash) == expected),
+            Aborted,
+            "receipt does not match transaction {index} in Ethereum block {height}"
+        );
+        Ok(())
+    }
+}
+
 /// The receipt calls of every non-empty block, in block order.
 fn calls(wires: &[WireBlock], by_transaction: bool) -> Vec<Call> {
     let mut calls = Vec::new();
@@ -663,11 +688,12 @@ fn collect(
             // A null leaves this block incomplete. Still consume its remaining
             // replies so each receipt or error stays with the right block.
             let mut found = Vec::with_capacity(count);
-            for _ in 0..count {
+            for index in 0..count {
                 let reply = next()?;
                 expired(height, &reply)?;
                 if let Some(receipt) = decode::<Option<Value>>("eth_getTransactionReceipt", reply)?
                 {
+                    wire.check_receipt(index, &receipt)?;
                     found.push(receipt);
                 }
             }
@@ -679,7 +705,13 @@ fn collect(
                 }
                 reply => {
                     expired(height, &reply)?;
-                    decode::<Option<Vec<Value>>>("eth_getBlockReceipts", reply)?
+                    let found = decode::<Option<Vec<Value>>>("eth_getBlockReceipts", reply)?;
+                    if let Some(receipts) = &found {
+                        for (index, receipt) in receipts.iter().enumerate() {
+                            wire.check_receipt(index, receipt)?;
+                        }
+                    }
+                    found
                 }
             }
         };
