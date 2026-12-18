@@ -660,13 +660,18 @@ fn collect(
         }
         let height = wire.number();
         let receipts = if by_transaction {
-            (0..count)
-                .map(|_| {
-                    let reply = next()?;
-                    expired(height, &reply)?;
-                    decode::<Option<Value>>("eth_getTransactionReceipt", reply)
-                })
-                .collect::<error::Result<Option<Vec<_>>>>()?
+            // A null leaves this block incomplete. Still consume its remaining
+            // replies so each receipt or error stays with the right block.
+            let mut found = Vec::with_capacity(count);
+            for _ in 0..count {
+                let reply = next()?;
+                expired(height, &reply)?;
+                if let Some(receipt) = decode::<Option<Value>>("eth_getTransactionReceipt", reply)?
+                {
+                    found.push(receipt);
+                }
+            }
+            (found.len() == count).then_some(found)
         } else {
             match next()? {
                 Err(::rpc::Error::Remote(failure)) if failure.code == METHOD_NOT_FOUND => {
@@ -743,6 +748,36 @@ mod tests {
     use base::Reason;
 
     use super::reason;
+
+    #[test]
+    fn a_null_receipt_keeps_history_errors_at_their_own_height() {
+        use ::rpc::{Error, Failure, RawJson};
+        use alloy_rpc_types_eth::BlockTransactions;
+        use base::NotServed;
+        use serde_json::Value;
+
+        let block = |height, count| {
+            let mut wire = super::WireBlock::default();
+            wire.header.inner.number = height;
+            wire.transactions = BlockTransactions::Full(vec![Value::Null; count]);
+            wire
+        };
+        let wires = [block(5, 2), block(6, 1)];
+        // The error can belong to either side of the block boundary.
+        for (height, index) in [(5, 1), (6, 2)] {
+            let mut replies = vec![Ok(RawJson::new(b"null".to_vec()).unwrap()); 3];
+            replies[index] = Err(Error::Remote(Failure {
+                code: super::HISTORY_EXPIRED,
+                message: "history expired".into(),
+                data: None,
+            }));
+            let error = super::collect(&wires, true, replies).unwrap_err();
+            assert_eq!(
+                error.find::<NotServed>(),
+                Some(&NotServed { position: height })
+            );
+        }
+    }
 
     #[test]
     fn a_refusal_is_read_from_what_geth_and_reth_say() {
