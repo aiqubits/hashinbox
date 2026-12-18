@@ -65,9 +65,7 @@ impl Chained for Chain {
     }
 
     async fn blocks(&self, start: u64, end: u64) -> error::Result<Blocks> {
-        self.rpc
-            .blocks(start, end, &self.tokens, self.confirmations)
-            .await
+        self.rpc.blocks(start, end, &self.tokens).await
     }
 
     /// The block after the confirmed one: an index behind it settles at the

@@ -140,6 +140,188 @@ fn the_tip_is_the_newest_block_and_confirmed_is_confirmations_below() {
     script.exhausted();
 }
 
+fn proof(height: u64, own: u64) -> Reply {
+    Reply::ok(
+        "eth_getBlockByNumber",
+        block(height, own, 0, vec![], json!([])),
+    )
+    .expecting(json!([format!("{height:#x}"), false]))
+}
+
+#[test]
+fn missing_receipts_are_pruned_only_through_the_finalized_block() {
+    let script = Script::new([]);
+    let node = Faults::new(script.clone());
+    let switch = node.switch();
+    let config = config();
+    let rpc = Client::new(Arc::new(node), config.native());
+    let chain = Factory::from(config).chain(&rpc);
+    let tx = transaction(0, 1, &account(2), 1);
+    let wire = block(HEIGHT, OWN, 4, vec![tx], json!([]));
+    let read = |header: Value| {
+        script.push([
+            Reply::ok("eth_getBlockByNumber", wire.clone()),
+            Reply::ok("eth_getBlockReceipts", Value::Null),
+            no_logs(),
+            Reply::ok("eth_getBlockReceipts", Value::Null),
+            proof(HEIGHT, OWN),
+            Reply::ok("eth_blockNumber", json!("0x10")),
+            Reply::ok("eth_getBlockByNumber", header).expecting(json!(["finalized", false])),
+        ]);
+        block_on(chain.blocks(HEIGHT, HEIGHT))
+    };
+    let tag = |height, own| block(height, own, 0, vec![], json!([]));
+    assert!(read(Value::Null).unwrap().is_empty());
+    // Blocks, receipts, logs, then one batch for the retry and its proofs.
+    assert_eq!(switch.requests(), 4);
+    assert!(read(tag(4, 4)).unwrap().is_empty());
+    for invalid in [
+        tag(4, 0xbb),
+        tag(HEIGHT, 0xbb),
+        tag(HEIGHT + 1, 0x66),
+        tag(17, 17),
+    ] {
+        assert!(read(invalid).unwrap_err().find::<NotServed>().is_none());
+    }
+    for valid in [
+        tag(HEIGHT, OWN),
+        block(HEIGHT + 1, 0x66, OWN, vec![], json!([])),
+    ] {
+        let error = read(valid).unwrap_err();
+        assert_eq!(
+            error.find::<NotServed>(),
+            Some(&NotServed { position: HEIGHT })
+        );
+    }
+    script.exhausted();
+}
+
+#[test]
+fn a_distant_finalized_tag_must_match_the_block_at_its_height() {
+    let tx = transaction(0, 1, &account(2), 1);
+    let wire = block(HEIGHT, OWN, 4, vec![tx], json!([]));
+    for hash_at_ten in [0xbb, 0xaa] {
+        let script = Script::new([
+            Reply::ok("eth_getBlockByNumber", wire.clone()),
+            Reply::ok("eth_getBlockReceipts", Value::Null),
+            no_logs(),
+            Reply::ok("eth_getBlockReceipts", Value::Null),
+            proof(HEIGHT, OWN),
+            Reply::ok("eth_blockNumber", json!("0x10")),
+            Reply::ok(
+                "eth_getBlockByNumber",
+                block(10, 0xaa, 9, vec![], json!([])),
+            )
+            .expecting(json!(["finalized", false])),
+            proof(10, hash_at_ten),
+        ]);
+        let chain = connect(&script, &config());
+        let error = block_on(chain.blocks(HEIGHT, HEIGHT)).unwrap_err();
+        assert_eq!(error.find::<NotServed>().is_some(), hash_at_ten == 0xaa);
+        script.exhausted();
+    }
+}
+
+#[test]
+fn a_receipt_retry_rejects_a_different_fork() {
+    let script = Script::new([]);
+    let chain = connect(&script, &config());
+    let to = account(2);
+    let wire = block(HEIGHT, OWN, 4, vec![transaction(0, 1, &to, 1)], json!([]));
+    for (header, mined) in [(0xbb, OWN), (OWN, 0xbb), (OWN, OWN)] {
+        let mut retry = receipt(0, 1, &to, 1, vec![]);
+        retry["blockHash"] = json!(hash(mined));
+        script.push([
+            Reply::ok("eth_getBlockByNumber", wire.clone()),
+            Reply::ok("eth_getBlockReceipts", Value::Null),
+            no_logs(),
+            Reply::ok("eth_getBlockReceipts", json!([retry])),
+            proof(HEIGHT, header),
+            Reply::ok("eth_blockNumber", json!("0x10")),
+            Reply::ok("eth_getBlockByNumber", Value::Null),
+        ]);
+        let run = block_on(chain.blocks(HEIGHT, HEIGHT));
+        if header == OWN && mined == OWN {
+            assert_eq!(run.unwrap().len(), 1);
+        } else {
+            assert!(run.unwrap_err().find::<NotServed>().is_none());
+        }
+    }
+    script.exhausted();
+}
+
+#[test]
+fn a_split_retry_checks_even_the_receipts_after_a_null() {
+    let to = account(2);
+    let txs = vec![transaction(0, 1, &to, 1), transaction(1, 1, &to, 1)];
+    let wire = block(HEIGHT, OWN, 4, txs, json!([]));
+    let mut other = receipt(1, 1, &to, 1, vec![]);
+    other["transactionHash"] = json!(hash(0x100));
+    let missing = || Reply::ok("eth_getTransactionReceipt", Value::Null);
+    let script = Script::new([
+        Reply::ok("eth_getBlockByNumber", wire.clone()),
+        Reply::failure("eth_getBlockReceipts", -32_601, "unsupported"),
+        missing(),
+        missing(),
+        no_logs(),
+        missing(),
+        Reply::ok("eth_getTransactionReceipt", other),
+        proof(HEIGHT, OWN),
+        Reply::ok("eth_blockNumber", json!("0x10")),
+        Reply::ok("eth_getBlockByNumber", wire).expecting(json!(["finalized", false])),
+    ]);
+    let split = ::rpc::Split::new(script.clone(), std::num::NonZeroUsize::new(1));
+    let client = Client::new(Arc::new(split), config().native());
+    let chain = Factory::from(config()).chain(&client);
+    let error = block_on(chain.blocks(HEIGHT, HEIGHT)).unwrap_err();
+    assert_eq!(error.kind, error::Kind::Aborted);
+    script.exhausted();
+}
+
+#[test]
+fn a_successful_retry_resumes_the_run_with_the_next_block() {
+    let to = account(2);
+    let tx = |i| transaction(i, 1, &to, 1);
+    let reply = |i| Reply::ok("eth_getTransactionReceipt", receipt(i, 1, &to, 1, vec![]));
+    let mut next = tx(2);
+    next["blockHash"] = json!(hash(0x66));
+    next["blockNumber"] = json!("0x6");
+    next["transactionIndex"] = json!("0x0");
+    let mut reverted = receipt(0, 1, &to, 0, vec![]);
+    reverted["blockHash"] = json!(hash(0x66));
+    reverted["blockNumber"] = json!("0x6");
+    reverted["transactionHash"] = next["hash"].clone();
+    let script = Script::new([
+        Reply::ok(
+            "eth_getBlockByNumber",
+            block(5, OWN, 4, vec![tx(0), tx(1)], json!([])),
+        ),
+        Reply::ok(
+            "eth_getBlockByNumber",
+            block(6, 0x66, OWN, vec![next], json!([])),
+        ),
+        Reply::failure("eth_getBlockReceipts", -32_601, "unsupported"),
+        Reply::failure("eth_getBlockReceipts", -32_601, "unsupported"),
+        Reply::ok("eth_getTransactionReceipt", Value::Null),
+        reply(1),
+        Reply::ok("eth_getTransactionReceipt", reverted),
+        no_logs(),
+        reply(0),
+        reply(1),
+        proof(HEIGHT, OWN),
+        Reply::ok("eth_blockNumber", json!("0x10")),
+        Reply::ok("eth_getBlockByNumber", Value::Null),
+    ]);
+    let chain = connect(&script, &config());
+    let run = block_on(chain.blocks(5, 6)).unwrap();
+    assert_eq!(run.len(), 2);
+    assert!(matches!(
+        run[1].transactions.0[0].state,
+        TransactionState::Reverted(_)
+    ));
+    script.exhausted();
+}
+
 #[test]
 fn a_block_becomes_double_entry_legs() {
     let script = Script::new([]);

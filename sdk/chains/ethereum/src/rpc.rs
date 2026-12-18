@@ -89,16 +89,9 @@ impl Client {
     ///
     /// A node failure, a block the node does not hold yet, a block or
     /// receipts it keeps no history for ([`NotServed`], EIP-4444; `null`
-    /// receipts of a confirmed block, `confirmations` below the tip, count
-    /// as pruned), or a run that does
-    /// not link (the chain moved mid-fetch; retry).
-    pub async fn blocks(
-        &self,
-        start: u64,
-        end: u64,
-        tokens: &Tokens,
-        confirmations: u64,
-    ) -> error::Result<Blocks> {
+    /// receipts count as pruned only after a retry at a finalized block),
+    /// or a run that does not link (retry).
+    pub async fn blocks(&self, start: u64, end: u64, tokens: &Tokens) -> error::Result<Blocks> {
         let network = self.network();
         let mut run = Blocks::new(network.into());
         if start > end {
@@ -135,14 +128,12 @@ impl Client {
         }
         for (wire, receipts) in wires.into_iter().zip(receipts) {
             let height = wire.number();
-            // No receipts for a block the node has: not ready yet near the
-            // tip (the run ends before it), pruned at or below confirmed.
-            let Some(receipts) = receipts else {
-                ensure!(
-                    height > self.tips().await?.confirmed(confirmations),
-                    NotServed { position: height }
-                );
-                break;
+            let receipts = match receipts {
+                Some(receipts) => receipts,
+                None => match self.retry_receipts(&wire).await? {
+                    Some(receipts) => receipts,
+                    None => break,
+                },
             };
             let block = block(wire, &receipts, &logs, network, tokens)
                 .with_context(|| format!("Ethereum block {height}"))?;
@@ -438,6 +429,69 @@ impl Client {
                 .receipts_by_transaction
                 .store(true, Ordering::Release);
         }
+    }
+
+    /// Retry one missing set. A batch may be split across requests, so
+    /// check the block and each receipt against the original block.
+    async fn retry_receipts(&self, wire: &WireBlock) -> error::Result<Option<Vec<Value>>> {
+        let height = wire.number();
+        let one = std::slice::from_ref(wire);
+        let by_tx = self.0.receipts_by_transaction.load(Ordering::Acquire);
+        let mut retry = calls(one, by_tx);
+        let count = retry.len();
+        let method = "eth_getBlockByNumber";
+        retry.extend([
+            Call::new(method, json!([format!("{height:#x}"), false])),
+            Call::new("eth_blockNumber", json!([])),
+            Call::new(method, json!(["finalized", false])),
+        ]);
+        // batch checks the length and the transport restores call order by ID.
+        let mut replies = self.batch(retry).await?;
+        let [header, tip, finalized] = replies
+            .split_off(count)
+            .try_into()
+            .map_err(|_| error::Error::unavailable("missing receipt retry headers"))?;
+        let Some(header) = decode::<Option<RetryHeader>>(method, header)? else {
+            return Ok(None);
+        };
+        ensure!(
+            header.number == U64::from(height) && header.hash == wire.header.hash,
+            Aborted,
+            "Ethereum block {height} changed while fetching receipts"
+        );
+        let receipts = collect(one, by_tx, replies)?
+            .context("Ethereum receipt method changed during retry")?
+            .into_iter()
+            .next()
+            .context("missing Ethereum receipts")?;
+        let tip: U64 = decode("eth_blockNumber", tip)?;
+        let report: Option<RetryHeader> = decode(method, finalized)?;
+        ensure!(header.number <= tip, Unavailable, "receipt block above tip");
+        if let Some(end) = report {
+            ensure!(end.number <= tip, Unavailable, "finalized block above tip");
+            let finalized_height = end.number.to::<u64>();
+            let consistent = match finalized_height.abs_diff(height) {
+                0 => end.hash == header.hash,
+                1 if finalized_height > height => end.parent_hash == header.hash,
+                1 => end.hash == wire.header.parent_hash,
+                // A distant tag cannot link directly. Before calling history
+                // pruned, cross-check the tag against a numbered block read.
+                _ if finalized_height > height && receipts.is_none() => {
+                    let at = format!("{finalized_height:#x}");
+                    let canonical: Option<RetryHeader> =
+                        self.0.node.call(method, json!([at, false])).await?;
+                    canonical
+                        .is_some_and(|block| block.number == end.number && block.hash == end.hash)
+                }
+                _ => true,
+            };
+            ensure!(consistent, Unavailable, "conflicting finalized block");
+            ensure!(
+                receipts.is_some() || end.number < header.number,
+                NotServed { position: height }
+            );
+        }
+        Ok(receipts)
     }
 
     /// The `Transfer` logs of `tokens` in the blocks of `wires`, by
@@ -759,6 +813,15 @@ struct Receipt {
     block_number: U64,
     /// 1 succeeded, 0 reverted; absent before Byzantium.
     status: Option<U64>,
+}
+
+/// Fields used to check a receipt retry against the finalized block.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RetryHeader {
+    number: U64,
+    hash: B256,
+    parent_hash: B256,
 }
 
 /// `eth_getBlockByNumber(n, false)`, for its time.
